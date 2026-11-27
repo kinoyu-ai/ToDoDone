@@ -446,6 +446,30 @@ export function SettingsDrawer({
                   />
                 </div>
               </div>
+
+              <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+                <label className="flex items-center gap-2 text-[12.5px] text-[var(--ink-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoDetectEnabled}
+                    onChange={(e) => update('autoDetectEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <span>メモ追加・追記をローカルLLMが自動で検知してOrcaへ指示する</span>
+                </label>
+                <div className="flex shrink-0 items-center gap-1 text-[12px] text-[var(--ink-secondary)]">
+                  <span>猶予</span>
+                  <input
+                    type="number"
+                    min="2"
+                    max="120"
+                    value={draft.autoDetectDelaySeconds}
+                    onChange={(e) => update('autoDetectDelaySeconds', Number(e.target.value))}
+                    className="tabular-nums w-14 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[12px]"
+                  />
+                  <span>秒</span>
+                </div>
+              </div>
             </div>
           </section>
 

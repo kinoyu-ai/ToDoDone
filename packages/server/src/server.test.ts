@@ -16,7 +16,9 @@ test('AppDatabase CRUD for tasks, iterations, events, and settings', () => {
       memo: '集中できるポモドーロタイマーが欲しい',
       agent: 'antigravity',
     });
-    assert.equal(task.status, 'queued');
+    assert.equal(task.status, 'draft');
+    assert.equal(task.autoWatch, true);
+    assert.ok(task.detectAfter);
     assert.equal(task.maxIterations, 4);
 
     const ev = db.addEvent(task.id, 'info', 'spec', '仕様書を作成中');

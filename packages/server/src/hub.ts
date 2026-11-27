@@ -6,6 +6,7 @@ import {
   EMPTY_ORCA_OVERVIEW,
   type AppSettings,
   type OrcaOverview,
+  type RunTaskMode,
   type RunnerRpcMethod,
   type RunnerStatus,
   type RunnerToServerMessage,
@@ -44,6 +45,7 @@ export class RealtimeHub {
   private uiWss: WebSocketServer;
   private runnerWss: WebSocketServer;
   private dispatchLock = false;
+  private watchTimer: ReturnType<typeof setInterval>;
 
   constructor(
     private db: AppDatabase,
@@ -51,6 +53,11 @@ export class RealtimeHub {
   ) {
     this.uiWss = new WebSocketServer({ noServer: true });
     this.runnerWss = new WebSocketServer({ noServer: true });
+
+    // Autopilot memo watcher: periodically picks up newly added / updated memos after debounce
+    this.watchTimer = setInterval(() => {
+      this.tryDispatchNext();
+    }, 2000);
 
     this.uiWss.on('connection', (ws) => {
       this.uiClients.add(ws);
@@ -263,20 +270,53 @@ export class RealtimeHub {
     if (!this.isRunnerConnected()) return;
     if (this.runnerStatus.activeTaskId) return;
 
-    const next = this.db.nextQueuedTask();
+    const settings = this.db.getSettings();
+    let next = this.db.nextQueuedTask();
+    let forcedMode: RunTaskMode | null = null;
+
+    if (!next && settings.autoDetectEnabled) {
+      const candidate = this.db.nextAutoDetectTask(new Date().toISOString());
+      if (candidate) {
+        const isMemoUpdate =
+          Boolean(candidate.lastProcessedMemo) &&
+          Boolean(candidate.localPath || candidate.orcaWorktreeId) &&
+          candidate.memo.trim() !== (candidate.lastProcessedMemo ?? '').trim();
+
+        forcedMode = isMemoUpdate ? 'auto_update' : 'auto_detect';
+        next = this.db.patchTask(candidate.id, {
+          status: 'queued',
+          detectAfter: null,
+          lastError: null,
+        });
+        if (next) {
+          this.emitTaskUpdated(next);
+          const ev = this.db.addEvent(
+            next.id,
+            'info',
+            'autopilot',
+            isMemoUpdate
+              ? 'メモへの追記を自動検知しました。ローカルLLMが変更点を仕様化してOrcaへ伝えます。'
+              : '新しいメモを自動検知しました。ローカルLLMが内容を読み取り、適切なOrcaプロジェクトへ振り分けます。',
+          );
+          this.emitTaskEvent(ev);
+        }
+      }
+    }
+
     if (!next) return;
 
     this.dispatchLock = true;
     try {
-      const settings = this.db.getSettings();
-      let mode: 'full' | 'spec_only' | 'continue_feedback' = 'full';
+      let mode: RunTaskMode = forcedMode ?? 'full';
       let userFeedback: string | undefined;
 
-      if (next.pendingUserFeedback && next.localPath) {
-        mode = 'continue_feedback';
-        userFeedback = next.pendingUserFeedback;
-      } else if (next.specOnly && !next.specJson) {
-        mode = 'spec_only';
+      if (!forcedMode) {
+        if (next.pendingUserFeedback && (next.localPath || next.orcaWorktreeId)) {
+          mode = 'continue_feedback';
+          userFeedback = next.pendingUserFeedback;
+        } else if (next.specOnly && !next.specJson) {
+          mode = 'spec_only';
+        }
       }
 
       const sent = this.sendToRunner({
@@ -415,6 +455,7 @@ export class RealtimeHub {
   }
 
   close(): void {
+    clearInterval(this.watchTimer);
     this.rejectAllPendingRpcs('サーバー終了');
     this.uiWss.close();
     this.runnerWss.close();

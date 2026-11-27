@@ -14,6 +14,7 @@ import {
   type TaskIteration,
   type TaskStatus,
   type TestReport,
+  type TriageAction,
 } from '@tododone/shared';
 
 interface TaskRow {
@@ -38,6 +39,12 @@ interface TaskRow {
   spec_markdown: string | null;
   last_error: string | null;
   pending_user_feedback: string | null;
+  auto_watch: number;
+  detect_after: string | null;
+  last_processed_memo: string | null;
+  triage_action: string | null;
+  triage_reason: string | null;
+  target_orca_repo_name: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -97,6 +104,12 @@ function rowToTask(row: TaskRow): Task {
     specMarkdown: row.spec_markdown,
     lastError: row.last_error,
     pendingUserFeedback: row.pending_user_feedback,
+    autoWatch: row.auto_watch === undefined ? true : Boolean(row.auto_watch),
+    detectAfter: row.detect_after ?? null,
+    lastProcessedMemo: row.last_processed_memo ?? null,
+    triageAction: (row.triage_action as TriageAction | null) ?? null,
+    triageReason: row.triage_reason ?? null,
+    targetOrcaRepoName: row.target_orca_repo_name ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -172,6 +185,12 @@ export class AppDatabase {
         spec_markdown TEXT,
         last_error TEXT,
         pending_user_feedback TEXT,
+        auto_watch INTEGER NOT NULL DEFAULT 1,
+        detect_after TEXT,
+        last_processed_memo TEXT,
+        triage_action TEXT,
+        triage_reason TEXT,
+        target_orca_repo_name TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -203,6 +222,23 @@ export class AppDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id, id);
     `);
+
+    // Additive column migration for existing databases
+    const cols = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>;
+    const existingCols = new Set(cols.map((c) => c.name));
+    const additions: Array<[string, string]> = [
+      ['auto_watch', 'INTEGER NOT NULL DEFAULT 1'],
+      ['detect_after', 'TEXT'],
+      ['last_processed_memo', 'TEXT'],
+      ['triage_action', 'TEXT'],
+      ['triage_reason', 'TEXT'],
+      ['target_orca_repo_name', 'TEXT'],
+    ];
+    for (const [col, def] of additions) {
+      if (!existingCols.has(col)) {
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${def};`);
+      }
+    }
   }
 
   close(): void {
@@ -262,6 +298,10 @@ export class AppDatabase {
         typeof patch.testTimeoutSeconds === 'number' && Number.isFinite(patch.testTimeoutSeconds)
           ? Math.max(15, Math.min(900, Math.round(patch.testTimeoutSeconds)))
           : current.testTimeoutSeconds,
+      autoDetectDelaySeconds:
+        typeof patch.autoDetectDelaySeconds === 'number' && Number.isFinite(patch.autoDetectDelaySeconds)
+          ? Math.max(2, Math.min(120, Math.round(patch.autoDetectDelaySeconds)))
+          : current.autoDetectDelaySeconds,
     };
     this.setKv('app_settings', JSON.stringify(merged));
     return merged;
@@ -289,16 +329,22 @@ export class AppDatabase {
 
   createTask(input: CreateTaskInput): Task {
     const settings = this.getSettings();
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     const id = crypto.randomUUID();
     const memo = input.memo.trim();
     const derivedTitle =
       input.title && input.title.trim().length > 0
         ? input.title.trim()
-        : memo.split(/\r?\n/)[0].trim().slice(0, 60) || '無題のアイデア';
-    const autoStart = input.autoStart !== undefined ? input.autoStart : true;
+        : memo.split(/\r?\n/)[0].trim().slice(0, 60) || '無題のメモ';
+    const autoWatch = input.autoWatch !== undefined ? Boolean(input.autoWatch) : true;
+    const autoStart = input.autoStart !== undefined ? Boolean(input.autoStart) : false;
     const specOnly = Boolean(input.specOnly);
     const status: TaskStatus = autoStart ? 'queued' : 'draft';
+    const detectAfter =
+      !autoStart && autoWatch && settings.autoDetectEnabled
+        ? new Date(nowMs + Math.max(2, settings.autoDetectDelaySeconds) * 1000).toISOString()
+        : null;
     const agent = (input.agent && input.agent.trim()) || settings.defaultAgent || 'antigravity';
     const maxIterations = Math.max(
       1,
@@ -308,8 +354,8 @@ export class AppDatabase {
     const stmt = this.db.prepare(`
       INSERT INTO tasks (
         id, title, memo, status, agent, max_iterations, current_iteration,
-        auto_start, spec_only, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+        auto_start, spec_only, auto_watch, detect_after, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       id,
@@ -320,6 +366,8 @@ export class AppDatabase {
       maxIterations,
       autoStart ? 1 : 0,
       specOnly ? 1 : 0,
+      autoWatch ? 1 : 0,
+      detectAfter,
       now,
       now,
     );
@@ -361,6 +409,12 @@ export class AppDatabase {
         spec_markdown = ?,
         last_error = ?,
         pending_user_feedback = ?,
+        auto_watch = ?,
+        detect_after = ?,
+        last_processed_memo = ?,
+        triage_action = ?,
+        triage_reason = ?,
+        target_orca_repo_name = ?,
         updated_at = ?
       WHERE id = ?
     `);
@@ -386,6 +440,12 @@ export class AppDatabase {
       merged.specMarkdown,
       merged.lastError,
       merged.pendingUserFeedback,
+      merged.autoWatch ? 1 : 0,
+      merged.detectAfter,
+      merged.lastProcessedMemo,
+      merged.triageAction,
+      merged.triageReason,
+      merged.targetOrcaRepoName,
       merged.updatedAt,
       id,
     );
@@ -404,6 +464,20 @@ export class AppDatabase {
       "SELECT * FROM tasks WHERE status = 'queued' ORDER BY updated_at ASC LIMIT 1",
     );
     const row = stmt.get() as unknown as TaskRow | undefined;
+    return row ? rowToTask(row) : null;
+  }
+
+  nextAutoDetectTask(nowIso: string): Task | null {
+    const stmt = this.db.prepare(`
+      SELECT * FROM tasks
+      WHERE auto_watch = 1
+        AND detect_after IS NOT NULL
+        AND detect_after <= ?
+        AND status IN ('draft', 'memo_only', 'needs_review', 'done', 'failed')
+      ORDER BY detect_after ASC
+      LIMIT 1
+    `);
+    const row = stmt.get(nowIso) as unknown as TaskRow | undefined;
     return row ? rowToTask(row) : null;
   }
 

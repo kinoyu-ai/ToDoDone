@@ -1,18 +1,25 @@
 import {
+  buildMemoUpdateSystemPrompt,
+  buildMemoUpdateUserPrompt,
   buildSpecReviewSystemPrompt,
   buildSpecReviewUserPrompt,
   buildSpecSystemPrompt,
   buildSpecUserPrompt,
+  buildTriageSystemPrompt,
+  buildTriageUserPrompt,
   extractJsonObject,
   normalizeSpecDocument,
   normalizeSpecFeedback,
+  normalizeTriageDecision,
   renderSpecMarkdown,
   type AppSettings,
   type LlmModelInfo,
   type LlmTestResult,
+  type OrcaOverview,
   type ReviewEvidence,
   type SpecDocument,
   type SpecFeedback,
+  type TriageDecision,
 } from '@tododone/shared';
 import { runProcess } from './exec.js';
 
@@ -253,4 +260,56 @@ export async function evaluateSpecWithLocalLlm(
   const parsed = extractJsonObject<Partial<SpecFeedback>>(content);
   const feedback = normalizeSpecFeedback(parsed, spec, evidence.testReport.overallPassed);
   return { feedback, model };
+}
+
+export async function triageMemoWithLocalLlm(
+  settings: AppSettings,
+  title: string,
+  memo: string,
+  overview: OrcaOverview,
+  hubProxy?: HubLlmProxy,
+): Promise<{ decision: TriageDecision; model: string }> {
+  const { model, content } = await callLocalLlm(
+    settings,
+    [
+      { role: 'system', content: buildTriageSystemPrompt() },
+      { role: 'user', content: buildTriageUserPrompt(title, memo, overview) },
+    ],
+    180_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<Partial<TriageDecision>>(content);
+  const decision = normalizeTriageDecision(parsed, overview, memo);
+  return { decision, model };
+}
+
+export async function extractMemoUpdateFeedbackWithLocalLlm(
+  settings: AppSettings,
+  title: string,
+  previousMemo: string,
+  updatedMemo: string,
+  hubProxy?: HubLlmProxy,
+): Promise<{ hasActionableChange: boolean; summary: string; specFeedback: string; model: string }> {
+  const { model, content } = await callLocalLlm(
+    settings,
+    [
+      { role: 'system', content: buildMemoUpdateSystemPrompt() },
+      { role: 'user', content: buildMemoUpdateUserPrompt(title, previousMemo, updatedMemo) },
+    ],
+    180_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<{
+    hasActionableChange?: boolean;
+    summary?: string;
+    specFeedback?: string;
+  }>(content);
+  const specFeedback = (parsed.specFeedback ?? '').trim() || updatedMemo.trim();
+  const hasActionableChange = parsed.hasActionableChange !== false && specFeedback.length > 0;
+  return {
+    hasActionableChange,
+    summary: (parsed.summary ?? '').trim() || 'メモの追記内容を反映します。',
+    specFeedback,
+    model,
+  };
 }

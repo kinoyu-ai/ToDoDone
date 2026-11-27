@@ -1,4 +1,12 @@
-import type { CriterionEvaluation, SpecDocument, SpecFeedback, TestReport } from './types.js';
+import type {
+  CriterionEvaluation,
+  OrcaOverview,
+  SpecDocument,
+  SpecFeedback,
+  TestReport,
+  TriageAction,
+  TriageDecision,
+} from './types.js';
 
 export interface ReviewEvidence {
   iteration: number;
@@ -431,5 +439,175 @@ export function buildSpecReviewUserPrompt(spec: SpecDocument, evidence: ReviewEv
     testReport.filesSummary.slice(0, 40).join(', ') || '(ファイルなし)',
     '',
     '上記のエビデンスをもとに、仕様と受け入れ条件の観点だけで評価JSONを出力してください。',
+  ].join('\n');
+}
+
+/**
+ * Local LLM System Prompt for Automatic Memo Triage & Routing.
+ * Automatically decides whether a newly added ToDo memo should:
+ *  - create a brand new project (new_project)
+ *  - send a spec-level instruction to an existing Orca project (existing_project)
+ *  - reply to a waiting/questioning Orca session (reply_session)
+ *  - remain an ordinary personal memo (memo_only)
+ */
+export function buildTriageSystemPrompt(): string {
+  return [
+    'あなたはToDoメモを自動で監視し、開発エージェント基盤（Orca）へ仕様ベースの指示を振り分ける企画マネージャーです。',
+    'ユーザーがメモ帳に追加した文章を読み、現在のOrcaプロジェクト一覧や質問待ちセッションを踏まえて、次の4つのいずれかを判断してください。',
+    '',
+    '1. "new_project": 新しいアプリ・ツール・Webサイト・スクリプト・自動化などを新しく作りたい内容。',
+    '2. "existing_project": すでにOrcaに登録されている既存プロジェクト（名前や内容が明確に一致）への機能追加・仕様変更・不具合改善の要望。',
+    '3. "reply_session": 現在Orca上で質問・確認待ちになっているセッションへの返答・判断内容。',
+    '4. "memo_only": 買い物・予定・雑記など、ソフトウェア制作やOrcaプロジェクト作業に明らかに関係しない日常メモ。',
+    '',
+    '【最重要ルール】',
+    '- "specInstruction" には技術的な実装方法（言語・フレームワーク・ファイル名・コード変更案等）を**一切書かないでください**。',
+    '- すべて「利用者がどう操作し、どんな振る舞い・体験になるべきか」という純粋な仕様・要望・回答の言葉だけで書いてください。',
+    '- 既存プロジェクトと明確に一致する名前や文脈がない作りたいもののメモは、迷わず "new_project" にしてください。',
+    '- targetRepoId / targetSessionId は、提供された一覧に実際に存在するIDだけを正確に指定してください（該当なしなら null）。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一のJSONオブジェクトで出力してください（前置き・説明文不要）。',
+    '{',
+    '  "action": "new_project" | "existing_project" | "reply_session" | "memo_only",',
+    '  "reason": "この判定にした簡潔な理由（日本語1文）",',
+    '  "targetRepoId": "existing_project のとき対象プロジェクトの repoId、それ以外は null",',
+    '  "targetSessionId": "reply_session または既存会話へ送る場合の orcaSessionId、それ以外は null",',
+    '  "specInstruction": "existing_project / reply_session のときにOrcaへ渡す、技術指定なしの仕様ベース指示または回答（new_project / memo_only の場合は空文字可）"',
+    '}',
+  ].join('\n');
+}
+
+export function buildTriageUserPrompt(
+  title: string,
+  memo: string,
+  overview: OrcaOverview,
+): string {
+  const projectLines: string[] = [];
+  for (const proj of overview.projects) {
+    if (proj.name === '~') continue;
+    const sessions = proj.worktrees.flatMap((w) => w.agents).slice(0, 4);
+    projectLines.push(`- プロジェクト: ${proj.name} (repoId: ${proj.repoId})`);
+    for (const s of sessions) {
+      const flag = s.needsAttention ? `[要確認: ${s.attentionReason}] ` : '';
+      const tail = s.lastAssistantMessage ? ` / 最新発言: ${s.lastAssistantMessage.slice(0, 120)}` : '';
+      projectLines.push(
+        `    * セッション ${s.orcaSessionId} (${s.agent}, state=${s.state}) ${flag}タイトル: ${s.title.slice(0, 80)}${tail}`,
+      );
+    }
+  }
+
+  return [
+    '## 追加されたユーザーメモ',
+    title.trim() ? `タイトル: ${title.trim()}` : '',
+    `内容:\n${memo.trim()}`,
+    '',
+    '## 現在Orcaにあるプロジェクトとセッション一覧',
+    projectLines.length > 0 ? projectLines.join('\n') : '(登録済みプロジェクトなし)',
+    '',
+    '上記のメモを自動検知したときのアクションをJSONで出力してください。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function normalizeTriageDecision(
+  raw: Partial<TriageDecision>,
+  overview: OrcaOverview,
+  fallbackMemo: string,
+): TriageDecision {
+  const validActions: ReadonlySet<TriageAction> = new Set([
+    'new_project',
+    'existing_project',
+    'reply_session',
+    'memo_only',
+  ]);
+  let action: TriageAction =
+    raw.action && validActions.has(raw.action) ? raw.action : 'new_project';
+
+  const validRepoIds = new Set(overview.projects.map((p) => p.repoId));
+  const validSessionIds = new Set(
+    overview.projects.flatMap((p) => p.worktrees.flatMap((w) => w.agents.map((a) => a.orcaSessionId))),
+  );
+
+  let targetRepoId =
+    typeof raw.targetRepoId === 'string' && validRepoIds.has(raw.targetRepoId.trim())
+      ? raw.targetRepoId.trim()
+      : null;
+
+  const rawSid =
+    typeof raw.targetSessionId === 'string'
+      ? raw.targetSessionId.trim().replace(/^orca_session_id:/, '')
+      : null;
+  let targetSessionId = rawSid && validSessionIds.has(rawSid) ? rawSid : null;
+
+  // Validate consistency: fall back safely if LLM invented an unknown ID
+  if (action === 'reply_session' && !targetSessionId) {
+    action = targetRepoId ? 'existing_project' : 'new_project';
+  }
+  if (action === 'existing_project' && !targetRepoId) {
+    if (targetSessionId) {
+      const owner = overview.projects.find((p) =>
+        p.worktrees.some((w) => w.agents.some((a) => a.orcaSessionId === targetSessionId)),
+      );
+      if (owner) targetRepoId = owner.repoId;
+    }
+    if (!targetRepoId) {
+      action = 'new_project';
+    }
+  }
+
+  const reason =
+    typeof raw.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim()
+      : action === 'new_project'
+        ? '新しいプロダクト制作メモとして検知しました。'
+        : action === 'existing_project'
+          ? '既存Orcaプロジェクトへの要望として検知しました。'
+          : action === 'reply_session'
+            ? 'Orcaセッションへの回答として検知しました。'
+            : '通常のToDoメモとして保持します。';
+
+  const specInstruction =
+    typeof raw.specInstruction === 'string' && raw.specInstruction.trim()
+      ? raw.specInstruction.trim()
+      : action === 'existing_project' || action === 'reply_session'
+        ? fallbackMemo.trim()
+        : '';
+
+  return {
+    action,
+    reason,
+    targetRepoId,
+    targetSessionId,
+    specInstruction,
+  };
+}
+
+export function buildMemoUpdateSystemPrompt(): string {
+  return [
+    'あなたはプロダクト企画担当です。ユーザーがToDoメモに追記・変更した内容を読み取り、開発担当（Orca）へ渡すための「仕様・体験ベースの追加要望」を簡潔にまとめます。',
+    '【最重要ルール】',
+    '- 技術用語・ライブラリ・コード修正方法などの技術指示は書かないでください。',
+    '- 「利用者がどう使えるようにしたいか・どんな振る舞いに変えたいか」という純粋な仕様の言葉だけで書いてください。',
+    '- 必ず {"hasActionableChange": true|false, "summary": "変更点の短い要約", "specFeedback": "Orcaへ渡す仕様ベースの追加・改善要望"} の単一JSONのみで返してください。',
+  ].join('\n');
+}
+
+export function buildMemoUpdateUserPrompt(
+  title: string,
+  previousMemo: string,
+  updatedMemo: string,
+): string {
+  return [
+    `# 対象: ${title}`,
+    '',
+    '## 以前のメモ',
+    previousMemo.trim() || '(なし)',
+    '',
+    '## 更新後のメモ',
+    updatedMemo.trim(),
+    '',
+    '追加・変更された仕様要望を抽出し、JSONで返してください。',
   ].join('\n');
 }

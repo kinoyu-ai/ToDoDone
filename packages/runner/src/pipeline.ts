@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   buildOrcaFeedbackPrompt,
   buildOrcaInitialPrompt,
   renderSpecMarkdown,
   type AppSettings,
+  type RunTaskMode,
   type SpecDocument,
   type Task,
   type TaskEvent,
@@ -13,12 +15,20 @@ import {
   type TaskStatus,
 } from '@tododone/shared';
 import { scaffoldProjectRepository, writeFeedbackFile } from './git.js';
-import { evaluateSpecWithLocalLlm, generateSpecWithLocalLlm, type HubLlmProxy } from './llm.js';
+import {
+  evaluateSpecWithLocalLlm,
+  extractMemoUpdateFeedbackWithLocalLlm,
+  generateSpecWithLocalLlm,
+  triageMemoWithLocalLlm,
+  type HubLlmProxy,
+} from './llm.js';
 import {
   getAgentState,
+  getOrcaOverview,
   launchOrcaAgent,
   registerRepoInOrca,
   sendFeedbackToOrcaAgent,
+  sendMessageToOrcaSession,
   updateWorktreeComment,
   waitForAgentTurnComplete,
 } from './orca.js';
@@ -34,7 +44,7 @@ export interface PipelineReporter {
 export async function executeTaskPipeline(params: {
   task: Task;
   settings: AppSettings;
-  mode: 'full' | 'spec_only' | 'continue_feedback';
+  mode: RunTaskMode;
   userFeedback?: string;
   hubProxy?: HubLlmProxy;
   isCancelled: () => boolean;
@@ -42,6 +52,8 @@ export async function executeTaskPipeline(params: {
 }): Promise<void> {
   const { settings, mode, userFeedback, hubProxy, isCancelled, reporter } = params;
   let task: Task = { ...params.task };
+  let autoInjectedFeedback: string | null = null;
+  let routedToExistingProject = false;
 
   const patch = (p: Partial<Task>) => {
     task = { ...task, ...p };
@@ -52,6 +64,133 @@ export async function executeTaskPipeline(params: {
   };
 
   try {
+    // ------------------------------------------------------------------
+    // Phase 0: Automatic Memo Detection / Triage / Memo-Update Extraction
+    // ------------------------------------------------------------------
+    if (mode === 'auto_update' && (task.localPath || task.orcaWorktreeId)) {
+      patch({ status: 'triaging', lastError: null, detectAfter: null });
+      log('info', 'triaging', 'メモへの追記内容をローカルLLMが解析しています...');
+
+      const extracted = await extractMemoUpdateFeedbackWithLocalLlm(
+        settings,
+        task.title,
+        task.lastProcessedMemo ?? '',
+        task.memo,
+        hubProxy,
+      );
+      if (isCancelled()) return;
+
+      patch({ lastProcessedMemo: task.memo });
+      if (!extracted.hasActionableChange) {
+        log('info', 'triaging', `追加の仕様変更なしと判断しました (${extracted.summary})。`);
+        reporter.finishTask(task.id, task.currentIteration > 0 ? 'done' : 'memo_only', null);
+        return;
+      }
+
+      const bumpedMax = Math.max(task.maxIterations, task.currentIteration + 2);
+      patch({ maxIterations: bumpedMax });
+      autoInjectedFeedback = extracted.specFeedback;
+      log(
+        'success',
+        'triaging',
+        `追記から仕様フィードバックを自動生成しました (${extracted.model}): ${extracted.summary}`,
+      );
+    } else if (mode === 'auto_detect') {
+      patch({ status: 'triaging', lastError: null, detectAfter: null });
+      log('info', 'triaging', '追加されたメモをローカルLLMが自動検知し、最適なアクションを判定しています...');
+
+      const overview = await getOrcaOverview().catch(() => ({
+        projects: [],
+        inboxQuestions: [],
+        totalProjects: 0,
+        activeAgents: 0,
+        attentionCount: 0,
+        updatedAt: null,
+      }));
+      const { decision, model } = await triageMemoWithLocalLlm(
+        settings,
+        task.title,
+        task.memo,
+        overview,
+        hubProxy,
+      );
+      if (isCancelled()) return;
+
+      patch({
+        lastProcessedMemo: task.memo,
+        triageAction: decision.action,
+        triageReason: decision.reason,
+      });
+
+      log('info', 'triaging', `自動判定 (${model}): ${decision.action} — ${decision.reason}`);
+
+      if (decision.action === 'memo_only') {
+        log('info', 'memo_only', '開発・Orca作業対象外のメモとして保持します（必要なら「Orcaで作る」から開始できます）。');
+        reporter.finishTask(task.id, 'memo_only', null);
+        return;
+      }
+
+      if (decision.action === 'reply_session' && decision.targetSessionId) {
+        const ownerProj = overview.projects.find((p) =>
+          p.worktrees.some((w) => w.agents.some((a) => a.orcaSessionId === decision.targetSessionId)),
+        );
+        const targetAgent = ownerProj?.worktrees
+          .flatMap((w) => w.agents)
+          .find((a) => a.orcaSessionId === decision.targetSessionId);
+        const targetAddr = targetAgent?.replyTarget ?? `orca_session_id:${decision.targetSessionId}`;
+
+        patch({
+          orcaRepoId: ownerProj?.repoId ?? null,
+          orcaWorktreeId: targetAgent?.worktreeId ?? null,
+          orcaSessionId: decision.targetSessionId,
+          orcaHandle: targetAddr,
+          targetOrcaRepoName: ownerProj?.name ?? null,
+        });
+
+        log('info', 'building', `Orcaセッション (${ownerProj?.name ?? decision.targetSessionId}) へ回答を自動送信しています...`);
+        const sent = await sendMessageToOrcaSession({
+          target: targetAddr,
+          body: decision.specInstruction || task.memo,
+          subject: `ToDoDone 自動回答: ${task.title}`,
+          type: 'dispatch',
+        });
+        if (!sent.ok) {
+          throw new Error(sent.detail || 'Orcaセッションへの自動回答に失敗しました。');
+        }
+        log('success', 'done', 'Orcaセッションへ自動で回答を送信しました。');
+        reporter.finishTask(task.id, 'done', null);
+        return;
+      }
+
+      if (decision.action === 'existing_project' && decision.targetRepoId) {
+        const targetProj = overview.projects.find((p) => p.repoId === decision.targetRepoId);
+        const targetWt = targetProj?.worktrees[0];
+        if (targetProj && targetWt) {
+          routedToExistingProject = true;
+          const targetAgent = decision.targetSessionId
+            ? targetWt.agents.find((a) => a.orcaSessionId === decision.targetSessionId)
+            : targetWt.agents[0];
+          patch({
+            localPath: targetWt.path,
+            orcaRepoId: targetProj.repoId,
+            orcaWorktreeId: targetWt.worktreeId,
+            orcaSessionId: targetAgent?.orcaSessionId ?? null,
+            orcaHandle: targetAgent?.replyTarget ?? null,
+            targetOrcaRepoName: targetProj.name,
+            projectSlug: targetProj.name,
+          });
+          autoInjectedFeedback = decision.specInstruction || task.memo;
+          log(
+            'success',
+            'triaging',
+            `既存のOrcaプロジェクト「${targetProj.name}」へ自動で仕様ベースの指示を送ります。`,
+          );
+        }
+      }
+    } else if (!task.lastProcessedMemo) {
+      patch({ lastProcessedMemo: task.memo, detectAfter: null });
+    }
+
     // ------------------------------------------------------------------
     // Phase 1: Pure Product Specification via Local LLM (no tech orders)
     // ------------------------------------------------------------------
@@ -70,7 +209,7 @@ export async function executeTaskPipeline(params: {
 
       patch({
         title: spec.title,
-        projectSlug: spec.projectSlug,
+        projectSlug: task.projectSlug ?? spec.projectSlug,
         specJson: spec,
         specMarkdown,
       });
@@ -117,8 +256,8 @@ export async function executeTaskPipeline(params: {
       for (const warn of scaffold.warnings) {
         log('warn', 'scaffolding', warn);
       }
-    } else {
-      // Ensure SPEC.md is synced if the user edited the spec before running
+    } else if (!routedToExistingProject) {
+      // Ensure SPEC.md is synced for ToDoDone-owned repositories
       fs.writeFileSync(path.join(task.localPath, 'SPEC.md'), specMarkdown!, 'utf8');
     }
 
@@ -139,9 +278,15 @@ export async function executeTaskPipeline(params: {
     // ------------------------------------------------------------------
     let nextIteration = Math.max(1, task.currentIteration + 1);
     let pendingFeedbackText: string | null =
-      mode === 'continue_feedback' && userFeedback ? userFeedback : null;
+      autoInjectedFeedback ?? (mode === 'continue_feedback' && userFeedback ? userFeedback : null);
     let pendingFeedbackKind: TaskIteration['kind'] =
-      pendingFeedbackText ? 'user_feedback' : nextIteration === 1 ? 'initial' : 'auto_feedback';
+      pendingFeedbackText
+        ? mode === 'continue_feedback'
+          ? 'user_feedback'
+          : 'initial'
+        : nextIteration === 1
+          ? 'initial'
+          : 'auto_feedback';
     let lastCriteriaResults = undefined as undefined | Array<{ criterion: string; met: boolean; note: string }>;
 
     const agentTimeoutMs = Math.max(2, settings.agentTimeoutMinutes) * 60_000;
@@ -151,7 +296,7 @@ export async function executeTaskPipeline(params: {
 
       const iterId = crypto.randomUUID();
       const startedAt = new Date().toISOString();
-      const isInitial = nextIteration === 1 && !pendingFeedbackText;
+      const isInitial = nextIteration === 1 && !pendingFeedbackText && !routedToExistingProject;
       const phaseStatus: TaskStatus = isInitial ? 'building' : 'fixing';
 
       patch({ status: phaseStatus, currentIteration: nextIteration, lastError: null });
@@ -188,26 +333,45 @@ export async function executeTaskPipeline(params: {
         const feedbackBody =
           pendingFeedbackText ||
           '元の仕様書（SPEC.md）の受け入れ条件をすべて満たし、自動テストが通る状態に仕上げてください。';
-        const feedbackRelPath = writeFeedbackFile(
-          task.localPath!,
-          nextIteration,
-          [
-            `# 仕様フィードバック (イテレーション ${nextIteration})`,
+
+        let fullPromptPath: string;
+        if (routedToExistingProject) {
+          instructionSent = [
+            `ユーザーメモから自動検知された仕様・改善要望（イテレーション ${nextIteration}）です。`,
             '',
+            '## 仕様・体験面の要望',
+            feedbackBody.trim(),
+            '',
+            '## 受け入れ条件',
+            ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
+            '',
+            '## お願い',
+            '- 技術選定・実装方法はあなたにお任せします。上記仕様を満たすよう改善し、関連する自動テストが通ることを確認してください。',
+            '- 完了したら変更内容と確認結果を日本語で簡潔に報告してください。',
+          ].join('\n');
+          fullPromptPath = path.join(os.tmpdir(), `tododone-prompt-${task.id}-${nextIteration}.md`);
+          fs.writeFileSync(fullPromptPath, instructionSent, 'utf8');
+        } else {
+          const feedbackRelPath = writeFeedbackFile(
+            task.localPath!,
+            nextIteration,
+            [
+              `# 仕様フィードバック (イテレーション ${nextIteration})`,
+              '',
+              feedbackBody,
+              '',
+            ].join('\n'),
+          );
+          instructionSent = buildOrcaFeedbackPrompt(
+            spec,
+            nextIteration,
+            feedbackRelPath,
             feedbackBody,
-            '',
-          ].join('\n'),
-        );
-        instructionSent = buildOrcaFeedbackPrompt(
-          spec,
-          nextIteration,
-          feedbackRelPath,
-          feedbackBody,
-          lastCriteriaResults,
-        );
-        // Save full feedback prompt into the file passed via --body-file
-        const fullPromptPath = path.join(task.localPath!, '.tododone', `prompt-iter-${nextIteration}.md`);
-        fs.writeFileSync(fullPromptPath, instructionSent, 'utf8');
+            lastCriteriaResults,
+          );
+          fullPromptPath = path.join(task.localPath!, '.tododone', `prompt-iter-${nextIteration}.md`);
+          fs.writeFileSync(fullPromptPath, instructionSent, 'utf8');
+        }
 
         log(
           'info',

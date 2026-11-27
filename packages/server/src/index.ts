@@ -125,13 +125,16 @@ export function createAppServer(options: ServerOptions = {}) {
           return;
         }
         const task = db.createTask(body);
+        const settings = db.getSettings();
         const ev = db.addEvent(
           task.id,
           'info',
           'created',
           task.status === 'queued'
             ? 'メモを登録し、実行キューに追加しました。'
-            : '下書きメモとして保存しました。',
+            : task.detectAfter
+              ? `メモを追加しました（約${settings.autoDetectDelaySeconds}秒後にローカルLLMが自動検知します）。`
+              : 'メモを追加しました。',
         );
         hub.emitTaskUpdated(task);
         hub.emitTaskEvent(ev);
@@ -163,6 +166,8 @@ export function createAppServer(options: ServerOptions = {}) {
             memo?: string;
             agent?: string;
             maxIterations?: number;
+            autoWatch?: boolean;
+            detectAfter?: string | null;
             specJson?: SpecDocument | null;
             specMarkdown?: string | null;
           }>(req);
@@ -171,9 +176,34 @@ export function createAppServer(options: ServerOptions = {}) {
             sendJson(res, 404, { error: 'タスクが見つかりません。' });
             return;
           }
+          const settings = db.getSettings();
           const patch: Partial<typeof existing> = {};
           if (typeof body.title === 'string') patch.title = body.title.trim() || existing.title;
-          if (typeof body.memo === 'string') patch.memo = body.memo.trim();
+          if (typeof body.memo === 'string') {
+            const nextMemo = body.memo.trim();
+            patch.memo = nextMemo;
+            const memoChanged = nextMemo !== existing.memo.trim();
+            const effectiveAutoWatch = body.autoWatch ?? existing.autoWatch;
+            if (
+              memoChanged &&
+              effectiveAutoWatch &&
+              settings.autoDetectEnabled &&
+              !ACTIVE_TASK_STATUSES.has(existing.status)
+            ) {
+              patch.detectAfter = new Date(
+                Date.now() + Math.max(2, settings.autoDetectDelaySeconds) * 1000,
+              ).toISOString();
+            }
+          }
+          if (typeof body.autoWatch === 'boolean') {
+            patch.autoWatch = body.autoWatch;
+            if (!body.autoWatch) {
+              patch.detectAfter = null;
+            }
+          }
+          if (body.detectAfter !== undefined) {
+            patch.detectAfter = body.detectAfter;
+          }
           if (typeof body.agent === 'string' && body.agent.trim()) patch.agent = body.agent.trim();
           if (typeof body.maxIterations === 'number' && Number.isFinite(body.maxIterations)) {
             patch.maxIterations = Math.max(1, Math.min(10, Math.round(body.maxIterations)));
@@ -187,6 +217,15 @@ export function createAppServer(options: ServerOptions = {}) {
           }
           const updated = db.patchTask(taskId, patch)!;
           hub.emitTaskUpdated(updated);
+          if (patch.detectAfter) {
+            const ev = db.addEvent(
+              taskId,
+              'info',
+              'memo_updated',
+              `メモが更新されました（約${settings.autoDetectDelaySeconds}秒後にローカルLLMが自動検知します）。`,
+            );
+            hub.emitTaskEvent(ev);
+          }
           sendJson(res, 200, { task: updated });
           return;
         }
@@ -215,6 +254,7 @@ export function createAppServer(options: ServerOptions = {}) {
           const body = await readJsonBody<{ specOnly?: boolean; agent?: string; maxIterations?: number }>(req);
           const updated = db.patchTask(taskId, {
             status: 'queued',
+            detectAfter: null,
             lastError: null,
             specOnly: body.specOnly ?? false,
             agent: body.agent?.trim() || existing.agent,
@@ -353,6 +393,9 @@ export function createAppServer(options: ServerOptions = {}) {
         const body = await readJsonBody<Partial<AppSettings>>(req);
         const settings = db.updateSettings(body);
         hub.emitSettingsUpdated(settings);
+        if (settings.autoDetectEnabled) {
+          hub.tryDispatchNext();
+        }
         sendJson(res, 200, { settings });
         return;
       }

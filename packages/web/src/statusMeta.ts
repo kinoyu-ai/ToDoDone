@@ -12,8 +12,17 @@ export interface StatusDisplay {
 
 export const STATUS_META: Record<TaskStatus, StatusDisplay> = {
   draft: {
-    label: '下書きメモ',
-    shortLabel: '下書き',
+    label: 'メモ（検知待ち）',
+    shortLabel: 'メモ',
+    bg: '#EDE9E0',
+    fg: '#57534E',
+    dot: '#A8A29E',
+    active: false,
+    stepIndex: 0,
+  },
+  memo_only: {
+    label: '通常メモ',
+    shortLabel: '通常メモ',
     bg: '#EDE9E0',
     fg: '#57534E',
     dot: '#A8A29E',
@@ -21,13 +30,22 @@ export const STATUS_META: Record<TaskStatus, StatusDisplay> = {
     stepIndex: 0,
   },
   queued: {
-    label: '実行待ち',
+    label: '自動検知済み・待機中',
     shortLabel: '待機中',
     bg: '#EDE9E0',
     fg: '#44403C',
     dot: '#78716C',
     active: true,
     stepIndex: 0,
+  },
+  triaging: {
+    label: 'ローカルLLMが内容判定中',
+    shortLabel: '自動判定中',
+    bg: '#EDF4FA',
+    fg: '#255B8C',
+    dot: '#255B8C',
+    active: true,
+    stepIndex: 1,
   },
   specifying: {
     label: '仕様書を作成中',

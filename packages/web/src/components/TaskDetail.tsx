@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -15,6 +15,7 @@ import {
   Loader2,
   MessageSquare,
   Play,
+  Radio,
   RefreshCw,
   Send,
   Square,
@@ -35,6 +36,8 @@ interface TaskDetailProps {
   task: TaskDetailType;
   agents: InstalledAgentInfo[];
   runnerConnected: boolean;
+  autoDetectEnabled: boolean;
+  nowMs: number;
   onBackMobile: () => void;
   onStart: (taskId: string, opts?: { specOnly?: boolean; agent?: string; maxIterations?: number }) => Promise<void>;
   onGenerateSpec: (taskId: string) => Promise<void>;
@@ -43,7 +46,10 @@ interface TaskDetailProps {
   onCancel: (taskId: string) => Promise<void>;
   onMarkDone: (taskId: string) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
-  onUpdateConfig: (taskId: string, patch: { agent?: string; maxIterations?: number }) => Promise<void>;
+  onUpdateConfig: (
+    taskId: string,
+    patch: { memo?: string; agent?: string; maxIterations?: number; autoWatch?: boolean; detectAfter?: string | null },
+  ) => Promise<void>;
   onToast: (text: string, kind?: 'info' | 'error') => void;
 }
 
@@ -53,6 +59,8 @@ export function TaskDetail({
   task,
   agents,
   runnerConnected,
+  autoDetectEnabled,
+  nowMs,
   onBackMobile,
   onStart,
   onGenerateSpec,
@@ -68,13 +76,36 @@ export function TaskDetail({
   const [copiedPath, setCopiedPath] = useState(false);
   const [editingSpec, setEditingSpec] = useState(false);
   const [specDraft, setSpecDraft] = useState('');
+  const [memoDraft, setMemoDraft] = useState(task.memo);
   const [feedbackInput, setFeedbackInput] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [expandedCmds, setExpandedCmds] = useState<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  useEffect(() => {
+    setMemoDraft(task.memo);
+  }, [task.id, task.memo]);
+
   const meta = STATUS_META[task.status];
   const isActive = ACTIVE_TASK_STATUSES.has(task.status) || task.status === 'blocked';
+  const detectCountdownSec =
+    task.detectAfter && task.autoWatch && autoDetectEnabled && !isActive
+      ? Math.max(0, Math.ceil((Date.parse(task.detectAfter) - nowMs) / 1000))
+      : null;
+  const memoDirty = memoDraft.trim() !== task.memo.trim();
+
+  const handleSaveMemo = async () => {
+    const trimmed = memoDraft.trim();
+    if (!trimmed || trimmed === task.memo.trim()) return;
+    await runAction('save_memo', async () => {
+      await onUpdateConfig(task.id, { memo: trimmed });
+      onToast(
+        autoDetectEnabled && task.autoWatch
+          ? 'メモを保存しました。数秒後にローカルLLMが自動で検知して反映します。'
+          : 'メモを保存しました。',
+      );
+    });
+  };
 
   const latestFeedback = useMemo(() => {
     for (let i = task.iterations.length - 1; i >= 0; i--) {
@@ -357,6 +388,41 @@ export function TaskDetail({
         </ol>
 
         {/* Contextual banners */}
+        {detectCountdownSec !== null && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#cfe1f2] bg-[var(--working-tint)] px-3 py-2 text-[12.5px] text-[var(--working)]">
+            <div className="flex items-center gap-2">
+              <Radio className="h-4 w-4 shrink-0 animate-status-dot" strokeWidth={2} />
+              <span className="tabular-nums">
+                {detectCountdownSec > 0
+                  ? `あと ${detectCountdownSec} 秒でローカルLLMがメモを自動検知し、仕様化・Orca指示を開始します（追記すると猶予が延長されます）。`
+                  : 'ローカルLLMによる自動検知を準備しています…'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void onUpdateConfig(task.id, { detectAfter: null, autoWatch: false })}
+              className="rounded bg-white px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-secondary)] shadow-2xs hover:text-[var(--ink-primary)]"
+            >
+              自動検知を止める
+            </button>
+          </div>
+        )}
+
+        {task.triageReason && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] text-[var(--ink-secondary)]">
+            <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+              {task.triageAction === 'existing_project'
+                ? `既存プロジェクト連携${task.targetOrcaRepoName ? ` (${task.targetOrcaRepoName})` : ''}`
+                : task.triageAction === 'reply_session'
+                  ? 'Orca質問への自動回答'
+                  : task.triageAction === 'memo_only'
+                    ? '通常メモ判定'
+                    : '新規プロジェクト制作'}
+            </span>
+            <span>{task.triageReason}</span>
+          </div>
+        )}
+
         {!runnerConnected && task.status === 'queued' && (
           <div className="mt-3 flex items-center gap-2 rounded-md border border-[#f2d6a7] bg-[var(--warn-tint)] px-3 py-2 text-[12.5px] text-[var(--warn)]">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -437,14 +503,33 @@ export function TaskDetail({
         <div className="max-w-[860px] space-y-6">
           {tab === 'spec' && (
             <>
-              {/* Original Memo */}
+              {/* Editable Original Memo — saving automatically triggers Local LLM re-detection */}
               <section>
-                <h2 className="text-[12.5px] font-semibold text-[var(--ink-secondary)]">
-                  元のメモ
-                </h2>
-                <div className="mt-1.5 whitespace-pre-wrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[14px] leading-relaxed text-[var(--ink-primary)]">
-                  {task.memo}
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-[12.5px] font-semibold text-[var(--ink-secondary)]">
+                    メモ（書き足して保存するとローカルLLMが自動で検知してOrcaへ伝えます）
+                  </h2>
+                  {memoDirty && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null || isActive}
+                      onClick={() => void handleSaveMemo()}
+                      className="rounded bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                    >
+                      変更を保存
+                    </button>
+                  )}
                 </div>
+                <textarea
+                  value={memoDraft}
+                  onChange={(e) => setMemoDraft(e.target.value)}
+                  onBlur={() => {
+                    if (memoDirty && !isActive) void handleSaveMemo();
+                  }}
+                  disabled={isActive}
+                  rows={Math.max(3, Math.min(10, memoDraft.split('\n').length + 1))}
+                  className="mt-1.5 w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[14px] leading-relaxed text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-75"
+                />
               </section>
 
               {/* Spec Document */}

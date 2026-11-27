@@ -7,6 +7,7 @@ import {
   ListTodo,
   Loader2,
   MessageSquare,
+  Radio,
   RefreshCw,
   Search,
   Send,
@@ -79,6 +80,21 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [toast, setToast] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasPendingAutoDetect = useMemo(
+    () =>
+      settings.autoDetectEnabled &&
+      tasks.some((t) => Boolean(t.detectAfter && t.autoWatch && !ACTIVE_TASK_STATUSES.has(t.status))),
+    [tasks, settings.autoDetectEnabled],
+  );
+
+  useEffect(() => {
+    if (!hasPendingAutoDetect) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasPendingAutoDetect]);
 
   const selectedTaskIdRef = useRef<string | null>(null);
   selectedTaskIdRef.current = selectedTaskId;
@@ -331,9 +347,24 @@ export function App() {
       setSelectedTaskId(res.task.id);
       setMobileShowDetail(true);
       showToast(
-        res.task.status === 'queued'
-          ? 'メモを追加しました。仕様化から自動で進めます。'
-          : '下書きメモを保存しました。',
+        res.task.detectAfter && settings.autoDetectEnabled
+          ? `メモを追加しました。約${settings.autoDetectDelaySeconds}秒後にローカルLLMが自動検知します。`
+          : 'メモを追加しました。',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleToggleAutoDetect = async () => {
+    const next = !settings.autoDetectEnabled;
+    try {
+      const res = await api.updateSettings({ autoDetectEnabled: next });
+      setSettings(res.settings);
+      showToast(
+        next
+          ? 'ローカルLLMの自動検知をオンにしました。'
+          : 'ローカルLLMの自動検知を一時停止しました。',
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
@@ -385,6 +416,24 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Autopilot Auto-Detect Toggle */}
+          <button
+            type="button"
+            onClick={() => void handleToggleAutoDetect()}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+              settings.autoDetectEnabled
+                ? 'border-[#b9e1cc] bg-[var(--done-tint)] text-[var(--done)] hover:bg-[#dff2e7]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:border-[var(--border-strong)]'
+            }`}
+            title="メモ追加・追記をローカルLLMが自動で検知してOrcaへ指示する設定を切り替え"
+          >
+            <Radio
+              className={`h-3.5 w-3.5 ${settings.autoDetectEnabled ? 'animate-status-dot' : ''}`}
+              strokeWidth={2}
+            />
+            <span>{settings.autoDetectEnabled ? '自動検知 ON' : '自動検知 OFF'}</span>
+          </button>
+
           {/* Quick jump pill when any Orca project has a pending question / waiting state */}
           {orcaOverview.attentionCount > 0 && (
             <button
@@ -603,13 +652,22 @@ export function App() {
                                 {task.memo}
                               </p>
 
-                              <div className="mt-1.5 flex items-center gap-2 text-[11px]">
+                              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
                                 <span
                                   className="inline-flex items-center gap-1 rounded px-1.5 py-0.2 font-medium"
                                   style={{ backgroundColor: meta.bg, color: meta.fg }}
                                 >
                                   {meta.shortLabel}
                                 </span>
+                                {task.detectAfter &&
+                                  task.autoWatch &&
+                                  settings.autoDetectEnabled &&
+                                  !ACTIVE_TASK_STATUSES.has(task.status) && (
+                                    <span className="tabular-nums font-medium text-[var(--working)]">
+                                      自動検知 あと
+                                      {Math.max(0, Math.ceil((Date.parse(task.detectAfter) - nowMs) / 1000))}秒
+                                    </span>
+                                  )}
                                 <span className="font-mono-data text-[var(--ink-muted)]">
                                   {task.agent}
                                 </span>
@@ -868,6 +926,8 @@ export function App() {
                 task={selectedDetail}
                 agents={runner.installedAgents}
                 runnerConnected={runner.connected}
+                autoDetectEnabled={settings.autoDetectEnabled}
+                nowMs={nowMs}
                 onBackMobile={() => setMobileShowDetail(false)}
                 onStart={(id, opts) =>
                   withErrorToast(() => api.startTask(id, opts), '実行キューに追加しました。')

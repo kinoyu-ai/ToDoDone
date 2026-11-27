@@ -4,9 +4,11 @@ import {
   extractJsonObject,
   normalizeSpecDocument,
   normalizeSpecFeedback,
+  normalizeTriageDecision,
   renderSpecMarkdown,
   sanitizeSlug,
 } from './prompts.js';
+import { EMPTY_ORCA_OVERVIEW } from './types.js';
 
 test('extractJsonObject strips think blocks and markdown fences', () => {
   const raw = `<think>
@@ -69,4 +71,18 @@ test('renderSpecMarkdown includes checklist and original memo', () => {
   assert.match(md, /# 読書ログ/);
   assert.match(md, /- \[ \] \(1\)/);
   assert.match(md, /読んだ本を記録したい/);
+});
+
+test('normalizeTriageDecision falls back to new_project when target IDs are invalid', () => {
+  const decision = normalizeTriageDecision(
+    {
+      action: 'existing_project',
+      targetRepoId: 'non-existent-repo',
+      reason: '既存プロジェクトっぽい',
+    },
+    EMPTY_ORCA_OVERVIEW,
+    '新しいメモアプリが欲しい',
+  );
+  assert.equal(decision.action, 'new_project');
+  assert.equal(decision.targetRepoId, null);
 });

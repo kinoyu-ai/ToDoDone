@@ -1,6 +1,8 @@
 export type TaskStatus =
   | 'draft'
+  | 'memo_only'
   | 'queued'
+  | 'triaging'
   | 'specifying'
   | 'scaffolding'
   | 'building'
@@ -14,6 +16,7 @@ export type TaskStatus =
 
 export const ACTIVE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set([
   'queued',
+  'triaging',
   'specifying',
   'scaffolding',
   'building',
@@ -21,6 +24,16 @@ export const ACTIVE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set([
   'reviewing',
   'fixing',
 ]);
+
+export type TriageAction = 'new_project' | 'existing_project' | 'reply_session' | 'memo_only';
+
+export interface TriageDecision {
+  action: TriageAction;
+  reason: string;
+  targetRepoId: string | null;
+  targetSessionId: string | null;
+  specInstruction: string;
+}
 
 export interface SpecDocument {
   projectSlug: string;
@@ -123,6 +136,12 @@ export interface Task {
   specMarkdown: string | null;
   lastError: string | null;
   pendingUserFeedback: string | null;
+  autoWatch: boolean;
+  detectAfter: string | null;
+  lastProcessedMemo: string | null;
+  triageAction: TriageAction | null;
+  triageReason: string | null;
+  targetOrcaRepoName: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -166,6 +185,8 @@ export interface AppSettings {
   agentTimeoutMinutes: number;
   testTimeoutSeconds: number;
   autoStartLmStudio: boolean;
+  autoDetectEnabled: boolean;
+  autoDetectDelaySeconds: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -182,6 +203,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   agentTimeoutMinutes: 25,
   testTimeoutSeconds: 120,
   autoStartLmStudio: true,
+  autoDetectEnabled: true,
+  autoDetectDelaySeconds: 6,
 };
 
 export interface CreateTaskInput {
@@ -190,6 +213,7 @@ export interface CreateTaskInput {
   agent?: string;
   maxIterations?: number;
   autoStart?: boolean;
+  autoWatch?: boolean;
   specOnly?: boolean;
 }
 
@@ -344,9 +368,16 @@ export type RunnerRpcMethod =
   | 'orca_reply_inbox'
   | 'orca_launch_session';
 
+export type RunTaskMode =
+  | 'full'
+  | 'spec_only'
+  | 'continue_feedback'
+  | 'auto_detect'
+  | 'auto_update';
+
 export type ServerToRunnerMessage =
   | { type: 'welcome'; serverTime: string }
-  | { type: 'run_task'; task: Task; settings: AppSettings; mode: 'full' | 'spec_only' | 'continue_feedback'; userFeedback?: string }
+  | { type: 'run_task'; task: Task; settings: AppSettings; mode: RunTaskMode; userFeedback?: string }
   | { type: 'cancel_task'; taskId: string }
   | { type: 'rpc_request'; requestId: string; method: RunnerRpcMethod; payload: unknown };
 
