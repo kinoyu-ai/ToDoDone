@@ -1,0 +1,486 @@
+import fs from 'node:fs';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  ACTIVE_TASK_STATUSES,
+  renderSpecMarkdown,
+  type AppSettings,
+  type CreateTaskInput,
+  type LlmModelInfo,
+  type LlmTestResult,
+  type SpecDocument,
+} from '@tododone/shared';
+import { AppDatabase } from './db.js';
+import { RealtimeHub } from './hub.js';
+import { callLlmChat, generateSpecViaServer, listLlmModels, testLlmConnection } from './llm.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(payload);
+}
+
+async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > 2 * 1024 * 1024) {
+      throw new Error('Request payload too large');
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {} as T;
+  return JSON.parse(raw) as T;
+}
+
+export interface ServerOptions {
+  port?: number;
+  host?: string;
+  dbPath?: string;
+  runnerToken?: string;
+  webDistDir?: string;
+}
+
+export function createAppServer(options: ServerOptions = {}) {
+  const port = options.port ?? Number(process.env.PORT || 3770);
+  const host = options.host ?? process.env.HOST ?? '0.0.0.0';
+  const dbPath =
+    options.dbPath ??
+    process.env.TODODONE_DB_PATH ??
+    path.resolve(__dirname, '../../../data/tododone.db');
+  const webDistDir =
+    options.webDistDir ??
+    process.env.TODODONE_WEB_DIST ??
+    path.resolve(__dirname, '../../web/dist');
+
+  const db = new AppDatabase(dbPath);
+  const runnerToken = db.getOrCreateRunnerToken(
+    options.runnerToken ?? process.env.TODODONE_RUNNER_TOKEN,
+  );
+  const hub = new RealtimeHub(db, runnerToken);
+  hub.recoverStaleActiveTasks();
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      // Allow local Vite dev server CORS during development
+      const origin = req.headers.origin;
+      if (origin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      }
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+
+      const url = new URL(req.url ?? '/', `http://${req.headers.host || 'localhost'}`);
+      const pathname = url.pathname;
+      const method = req.method ?? 'GET';
+
+      // --- API Routes ---
+      if (pathname === '/api/health' && method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          runnerConnected: hub.isRunnerConnected(),
+          runner: hub.getRunnerStatus(),
+          time: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/tasks' && method === 'GET') {
+        sendJson(res, 200, { tasks: db.listTasks() });
+        return;
+      }
+
+      if (pathname === '/api/tasks' && method === 'POST') {
+        const body = await readJsonBody<CreateTaskInput>(req);
+        if (!body.memo || !body.memo.trim()) {
+          sendJson(res, 400, { error: '作りたいもののメモを入力してください。' });
+          return;
+        }
+        const task = db.createTask(body);
+        const ev = db.addEvent(
+          task.id,
+          'info',
+          'created',
+          task.status === 'queued'
+            ? 'メモを登録し、実行キューに追加しました。'
+            : '下書きメモとして保存しました。',
+        );
+        hub.emitTaskUpdated(task);
+        hub.emitTaskEvent(ev);
+        if (task.status === 'queued') {
+          hub.tryDispatchNext();
+        }
+        sendJson(res, 201, { task });
+        return;
+      }
+
+      const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(start|feedback|cancel|done|spec))?$/);
+      if (taskMatch) {
+        const taskId = decodeURIComponent(taskMatch[1]);
+        const action = taskMatch[2];
+
+        if (!action && method === 'GET') {
+          const detail = db.getTaskDetail(taskId);
+          if (!detail) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          sendJson(res, 200, { task: detail });
+          return;
+        }
+
+        if (!action && method === 'PATCH') {
+          const body = await readJsonBody<{
+            title?: string;
+            memo?: string;
+            agent?: string;
+            maxIterations?: number;
+            specJson?: SpecDocument | null;
+            specMarkdown?: string | null;
+          }>(req);
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          const patch: Partial<typeof existing> = {};
+          if (typeof body.title === 'string') patch.title = body.title.trim() || existing.title;
+          if (typeof body.memo === 'string') patch.memo = body.memo.trim();
+          if (typeof body.agent === 'string' && body.agent.trim()) patch.agent = body.agent.trim();
+          if (typeof body.maxIterations === 'number' && Number.isFinite(body.maxIterations)) {
+            patch.maxIterations = Math.max(1, Math.min(10, Math.round(body.maxIterations)));
+          }
+          if (body.specJson) {
+            patch.specJson = body.specJson;
+            patch.projectSlug = body.specJson.projectSlug;
+            patch.specMarkdown = body.specMarkdown ?? renderSpecMarkdown(body.specJson, patch.memo ?? existing.memo);
+          } else if (typeof body.specMarkdown === 'string') {
+            patch.specMarkdown = body.specMarkdown;
+          }
+          const updated = db.patchTask(taskId, patch)!;
+          hub.emitTaskUpdated(updated);
+          sendJson(res, 200, { task: updated });
+          return;
+        }
+
+        if (!action && method === 'DELETE') {
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          if (ACTIVE_TASK_STATUSES.has(existing.status)) {
+            hub.cancelTaskOnRunner(taskId);
+          }
+          db.deleteTask(taskId);
+          hub.emitTaskDeleted(taskId);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (action === 'start' && method === 'POST') {
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          const body = await readJsonBody<{ specOnly?: boolean; agent?: string; maxIterations?: number }>(req);
+          const updated = db.patchTask(taskId, {
+            status: 'queued',
+            lastError: null,
+            specOnly: body.specOnly ?? false,
+            agent: body.agent?.trim() || existing.agent,
+            maxIterations: body.maxIterations
+              ? Math.max(1, Math.min(10, Math.round(body.maxIterations)))
+              : existing.maxIterations,
+          })!;
+          const ev = db.addEvent(
+            taskId,
+            'info',
+            'queued',
+            updated.specOnly
+              ? '仕様書プレビュー作成をキューに追加しました。'
+              : '自動制作・テスト・フィードバックループをキューに追加しました。',
+          );
+          hub.emitTaskUpdated(updated);
+          hub.emitTaskEvent(ev);
+          hub.tryDispatchNext();
+          sendJson(res, 200, { task: updated });
+          return;
+        }
+
+        if (action === 'feedback' && method === 'POST') {
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          const body = await readJsonBody<{ feedback?: string; extraIterations?: number }>(req);
+          const feedback = body.feedback?.trim() ?? '';
+          if (!feedback) {
+            sendJson(res, 400, { error: '追加の仕様フィードバックを入力してください。' });
+            return;
+          }
+          const nextMax = Math.max(
+            existing.maxIterations,
+            existing.currentIteration + Math.max(1, Math.min(5, body.extraIterations ?? 2)),
+          );
+          const updated = db.patchTask(taskId, {
+            status: 'queued',
+            pendingUserFeedback: feedback,
+            maxIterations: nextMax,
+            lastError: null,
+          })!;
+          const ev = db.addEvent(
+            taskId,
+            'info',
+            'user_feedback',
+            `追加の仕様フィードバックを受け付けました: ${feedback.slice(0, 140)}`,
+          );
+          hub.emitTaskUpdated(updated);
+          hub.emitTaskEvent(ev);
+          hub.tryDispatchNext();
+          sendJson(res, 200, { task: updated });
+          return;
+        }
+
+        if (action === 'cancel' && method === 'POST') {
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          hub.cancelTaskOnRunner(taskId);
+          const updated = db.patchTask(taskId, {
+            status: existing.localPath ? 'needs_review' : 'draft',
+            lastError: 'ユーザー操作により停止しました。',
+          })!;
+          const ev = db.addEvent(taskId, 'warn', 'cancel', '実行を停止しました。');
+          hub.emitTaskUpdated(updated);
+          hub.emitTaskEvent(ev);
+          sendJson(res, 200, { task: updated });
+          return;
+        }
+
+        if (action === 'done' && method === 'POST') {
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          const updated = db.patchTask(taskId, {
+            status: 'done',
+            lastError: null,
+            pendingUserFeedback: null,
+          })!;
+          const ev = db.addEvent(taskId, 'success', 'done', '手動で完了（Done）にしました。');
+          hub.emitTaskUpdated(updated);
+          hub.emitTaskEvent(ev);
+          sendJson(res, 200, { task: updated });
+          return;
+        }
+
+        if (action === 'spec' && method === 'POST') {
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          const settings = db.getSettings();
+          let result: { spec: SpecDocument; markdown: string; model: string };
+          if (settings.llmExecutionNode === 'server') {
+            result = await generateSpecViaServer(settings, existing.title, existing.memo);
+          } else {
+            result = await hub.callRunnerRpc('llm_generate_spec', {
+              settings,
+              title: existing.title,
+              memo: existing.memo,
+            });
+          }
+          const updated = db.patchTask(taskId, {
+            title: result.spec.title,
+            projectSlug: result.spec.projectSlug,
+            specJson: result.spec,
+            specMarkdown: result.markdown,
+          })!;
+          const ev = db.addEvent(
+            taskId,
+            'success',
+            'spec',
+            `仕様書を作成しました（モデル: ${result.model}）。`,
+          );
+          hub.emitTaskUpdated(updated);
+          hub.emitTaskEvent(ev);
+          sendJson(res, 200, { task: updated });
+          return;
+        }
+      }
+
+      if (pathname === '/api/settings' && method === 'GET') {
+        sendJson(res, 200, { settings: db.getSettings() });
+        return;
+      }
+
+      if (pathname === '/api/settings' && method === 'PUT') {
+        const body = await readJsonBody<Partial<AppSettings>>(req);
+        const settings = db.updateSettings(body);
+        hub.emitSettingsUpdated(settings);
+        sendJson(res, 200, { settings });
+        return;
+      }
+
+      if (pathname === '/api/runner' && method === 'GET') {
+        sendJson(res, 200, { runner: hub.getRunnerStatus() });
+        return;
+      }
+
+      if (pathname === '/api/runner/refresh' && method === 'POST') {
+        const refreshed = await hub.callRunnerRpc('orca_refresh', {}, 20_000);
+        sendJson(res, 200, { ok: true, refreshed, runner: hub.getRunnerStatus() });
+        return;
+      }
+
+      if (pathname === '/api/llm/models' && method === 'POST') {
+        const body = await readJsonBody<Partial<AppSettings>>(req);
+        const effective: AppSettings = { ...db.getSettings(), ...body };
+        let models: LlmModelInfo[];
+        if (effective.llmExecutionNode === 'server') {
+          models = await listLlmModels(effective);
+        } else {
+          models = await hub.callRunnerRpc<LlmModelInfo[]>('llm_models', { settings: effective }, 30_000);
+        }
+        sendJson(res, 200, { models, node: effective.llmExecutionNode });
+        return;
+      }
+
+      if (pathname === '/api/llm/test' && method === 'POST') {
+        const body = await readJsonBody<Partial<AppSettings>>(req);
+        const effective: AppSettings = { ...db.getSettings(), ...body };
+        let result: LlmTestResult;
+        if (effective.llmExecutionNode === 'server') {
+          result = await testLlmConnection(effective, 'server');
+        } else {
+          result = await hub.callRunnerRpc<LlmTestResult>('llm_test', { settings: effective }, 45_000);
+        }
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (pathname === '/api/internal/llm/chat' && method === 'POST') {
+        const auth = req.headers.authorization ?? '';
+        const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+        if (token !== runnerToken) {
+          sendJson(res, 401, { error: 'Unauthorized' });
+          return;
+        }
+        const body = await readJsonBody<{
+          settings?: Partial<AppSettings>;
+          messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+        }>(req);
+        const effective: AppSettings = { ...db.getSettings(), ...(body.settings ?? {}) };
+        const result = await callLlmChat(effective, body.messages, 240_000);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname.startsWith('/api/')) {
+        sendJson(res, 404, { error: 'Not Found' });
+        return;
+      }
+
+      // --- Static Frontend Serving ---
+      if (fs.existsSync(webDistDir)) {
+        const rel = pathname === '/' ? '/index.html' : pathname;
+        const resolved = path.resolve(webDistDir, `.${rel}`);
+        if (resolved.startsWith(path.resolve(webDistDir)) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+          const ext = path.extname(resolved).toLowerCase();
+          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+          fs.createReadStream(resolved).pipe(res);
+          return;
+        }
+        const indexHtml = path.join(webDistDir, 'index.html');
+        if (fs.existsSync(indexHtml)) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          fs.createReadStream(indexHtml).pipe(res);
+          return;
+        }
+      }
+
+      sendJson(res, 200, {
+        name: 'ToDoDone Hub Server',
+        status: 'running',
+        hint: 'Web UI build not found yet. Run `npm run build` to build packages/web.',
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      sendJson(res, 500, { error: message });
+    }
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    hub.handleUpgrade(req, socket, head);
+  });
+
+  return {
+    server,
+    db,
+    hub,
+    port,
+    host,
+    runnerToken,
+    start: () =>
+      new Promise<void>((resolve) => {
+        server.listen(port, host, () => resolve());
+      }),
+    stop: () =>
+      new Promise<void>((resolve) => {
+        hub.close();
+        server.close(() => {
+          db.close();
+          resolve();
+        });
+      }),
+  };
+}
+
+// Direct entry point
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const app = createAppServer();
+  app.start().then(() => {
+    console.log(`[ToDoDone Server] Listening on http://${app.host}:${app.port}`);
+    console.log(`[ToDoDone Server] Runner token ready (${app.runnerToken.slice(0, 6)}...${app.runnerToken.slice(-4)})`);
+  });
+
+  const shutdown = () => {
+    console.log('\n[ToDoDone Server] Shutting down...');
+    app.stop().then(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

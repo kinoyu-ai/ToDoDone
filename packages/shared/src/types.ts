@@ -1,0 +1,274 @@
+export type TaskStatus =
+  | 'draft'
+  | 'queued'
+  | 'specifying'
+  | 'scaffolding'
+  | 'building'
+  | 'testing'
+  | 'reviewing'
+  | 'fixing'
+  | 'blocked'
+  | 'needs_review'
+  | 'done'
+  | 'failed';
+
+export const ACTIVE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set([
+  'queued',
+  'specifying',
+  'scaffolding',
+  'building',
+  'testing',
+  'reviewing',
+  'fixing',
+]);
+
+export interface SpecDocument {
+  projectSlug: string;
+  title: string;
+  summary: string;
+  targetUsers: string;
+  userScenarios: string[];
+  functionalRequirements: string[];
+  experienceNotes: string[];
+  edgeCases: string[];
+  acceptanceCriteria: string[];
+}
+
+export interface TestCommandResult {
+  label: string;
+  command: string;
+  exitCode: number | null;
+  passed: boolean;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RuntimeProbeResult {
+  kind: 'web' | 'cli' | 'static' | 'none';
+  url?: string;
+  httpStatus?: number;
+  browserSnapshot?: string;
+  cliOutput?: string;
+  notes: string;
+}
+
+export interface TestReport {
+  overallPassed: boolean;
+  detectedKind: string;
+  commands: TestCommandResult[];
+  runtimeProbe: RuntimeProbeResult;
+  filesSummary: string[];
+  readmeExcerpt: string;
+  executedAt: string;
+}
+
+export interface CriterionEvaluation {
+  criterion: string;
+  met: boolean;
+  note: string;
+}
+
+export interface SpecFeedback {
+  passed: boolean;
+  score: number;
+  summary: string;
+  criteriaResults: CriterionEvaluation[];
+  feedbackForBuilder: string;
+  userFacingNotes: string;
+}
+
+export interface TaskIteration {
+  id: string;
+  taskId: string;
+  iteration: number;
+  kind: 'initial' | 'auto_feedback' | 'user_feedback';
+  instructionSent: string;
+  agentSummary: string | null;
+  testReport: TestReport | null;
+  feedback: SpecFeedback | null;
+  status: 'running' | 'passed' | 'needs_revision' | 'failed';
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface TaskEvent {
+  id: number;
+  taskId: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  phase: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  memo: string;
+  status: TaskStatus;
+  agent: string;
+  maxIterations: number;
+  currentIteration: number;
+  autoStart: boolean;
+  specOnly: boolean;
+  projectSlug: string | null;
+  localPath: string | null;
+  githubUrl: string | null;
+  orcaRepoId: string | null;
+  orcaWorktreeId: string | null;
+  orcaSessionId: string | null;
+  orcaHandle: string | null;
+  orcaSurface: 'chat' | 'terminal' | null;
+  specJson: SpecDocument | null;
+  specMarkdown: string | null;
+  lastError: string | null;
+  pendingUserFeedback: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskDetail extends Task {
+  iterations: TaskIteration[];
+  events: TaskEvent[];
+}
+
+export interface InstalledAgentInfo {
+  id: string;
+  label: string;
+  isDefault?: boolean;
+}
+
+export interface RunnerStatus {
+  connected: boolean;
+  runnerId: string | null;
+  hostname: string | null;
+  platform: string | null;
+  orcaReady: boolean;
+  ghReady: boolean;
+  installedAgents: InstalledAgentInfo[];
+  activeTaskId: string | null;
+  lastHeartbeatAt: string | null;
+}
+
+export type LlmExecutionNode = 'runner' | 'server';
+
+export interface AppSettings {
+  llmBaseUrl: string;
+  llmApiKey: string;
+  llmModel: string;
+  llmExecutionNode: LlmExecutionNode;
+  llmTemperature: number;
+  projectsRootDir: string;
+  githubAutoCreate: boolean;
+  githubVisibility: 'private' | 'public';
+  defaultAgent: string;
+  defaultMaxIterations: number;
+  agentTimeoutMinutes: number;
+  testTimeoutSeconds: number;
+  autoStartLmStudio: boolean;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  llmBaseUrl: 'http://127.0.0.1:1234/v1',
+  llmApiKey: '',
+  llmModel: '',
+  llmExecutionNode: 'runner',
+  llmTemperature: 0.3,
+  projectsRootDir: 'D:\\AI\\Projects',
+  githubAutoCreate: true,
+  githubVisibility: 'private',
+  defaultAgent: 'antigravity',
+  defaultMaxIterations: 3,
+  agentTimeoutMinutes: 25,
+  testTimeoutSeconds: 120,
+  autoStartLmStudio: true,
+};
+
+export interface CreateTaskInput {
+  title?: string;
+  memo: string;
+  agent?: string;
+  maxIterations?: number;
+  autoStart?: boolean;
+  specOnly?: boolean;
+}
+
+export interface LlmModelInfo {
+  id: string;
+  ownedBy?: string;
+}
+
+export interface LlmTestResult {
+  ok: boolean;
+  node: LlmExecutionNode;
+  baseUrl: string;
+  model: string;
+  latencyMs: number;
+  replyPreview?: string;
+  error?: string;
+}
+
+// --- WebSocket Protocol ---
+
+export type UiWsMessage =
+  | { type: 'snapshot'; tasks: Task[]; runner: RunnerStatus; settings: AppSettings }
+  | { type: 'task_updated'; task: Task }
+  | { type: 'task_deleted'; taskId: string }
+  | { type: 'iteration_updated'; iteration: TaskIteration }
+  | { type: 'task_event'; event: TaskEvent }
+  | { type: 'runner_status'; runner: RunnerStatus }
+  | { type: 'settings_updated'; settings: AppSettings };
+
+export type ServerToRunnerMessage =
+  | { type: 'welcome'; serverTime: string }
+  | { type: 'run_task'; task: Task; settings: AppSettings; mode: 'full' | 'spec_only' | 'continue_feedback'; userFeedback?: string }
+  | { type: 'cancel_task'; taskId: string }
+  | { type: 'rpc_request'; requestId: string; method: 'llm_models' | 'llm_test' | 'llm_generate_spec' | 'orca_refresh'; payload: unknown };
+
+export type RunnerToServerMessage =
+  | {
+      type: 'hello';
+      runnerId: string;
+      hostname: string;
+      platform: string;
+      orcaReady: boolean;
+      ghReady: boolean;
+      installedAgents: InstalledAgentInfo[];
+      activeTaskId: string | null;
+    }
+  | {
+      type: 'heartbeat';
+      orcaReady: boolean;
+      ghReady: boolean;
+      installedAgents: InstalledAgentInfo[];
+      activeTaskId: string | null;
+    }
+  | {
+      type: 'task_patch';
+      taskId: string;
+      patch: Partial<Task>;
+    }
+  | {
+      type: 'task_event';
+      taskId: string;
+      level: TaskEvent['level'];
+      phase: string;
+      message: string;
+    }
+  | {
+      type: 'iteration_upsert';
+      iteration: TaskIteration;
+    }
+  | {
+      type: 'task_finished';
+      taskId: string;
+      finalStatus: TaskStatus;
+      error?: string | null;
+    }
+  | {
+      type: 'rpc_response';
+      requestId: string;
+      ok: boolean;
+      result?: unknown;
+      error?: string;
+    };

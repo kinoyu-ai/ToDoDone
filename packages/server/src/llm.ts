@@ -1,0 +1,163 @@
+import {
+  buildSpecSystemPrompt,
+  buildSpecUserPrompt,
+  extractJsonObject,
+  normalizeSpecDocument,
+  renderSpecMarkdown,
+  type AppSettings,
+  type LlmModelInfo,
+  type LlmTestResult,
+  type SpecDocument,
+} from '@tododone/shared';
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export function normalizeBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  return trimmed || 'http://127.0.0.1:1234/v1';
+}
+
+function buildHeaders(apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKey.trim()) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
+  return headers;
+}
+
+export async function listLlmModels(
+  settings: Pick<AppSettings, 'llmBaseUrl' | 'llmApiKey'>,
+  timeoutMs = 10_000,
+): Promise<LlmModelInfo[]> {
+  const url = `${normalizeBaseUrl(settings.llmBaseUrl)}/models`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: buildHeaders(settings.llmApiKey),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`);
+    }
+    const json = (await res.json()) as { data?: Array<{ id?: string; owned_by?: string }> };
+    const list = Array.isArray(json.data) ? json.data : [];
+    return list
+      .filter((m) => typeof m.id === 'string' && m.id.trim().length > 0)
+      .map((m) => ({
+        id: m.id!.trim(),
+        ownedBy: typeof m.owned_by === 'string' ? m.owned_by : undefined,
+      }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function resolveModelName(
+  settings: Pick<AppSettings, 'llmBaseUrl' | 'llmApiKey' | 'llmModel'>,
+): Promise<string> {
+  if (settings.llmModel.trim()) {
+    return settings.llmModel.trim();
+  }
+  const models = await listLlmModels(settings);
+  const preferred = models.find((m) => !m.id.toLowerCase().includes('embed')) ?? models[0];
+  if (!preferred) {
+    throw new Error('利用可能なモデルが見つかりませんでした。モデル名を設定するかローカルLLMにモデルをロードしてください。');
+  }
+  return preferred.id;
+}
+
+export async function callLlmChat(
+  settings: Pick<AppSettings, 'llmBaseUrl' | 'llmApiKey' | 'llmModel' | 'llmTemperature'>,
+  messages: ChatMessage[],
+  timeoutMs = 180_000,
+): Promise<{ model: string; content: string }> {
+  const model = await resolveModelName(settings);
+  const url = `${normalizeBaseUrl(settings.llmBaseUrl)}/chat/completions`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: buildHeaders(settings.llmApiKey),
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: settings.llmTemperature ?? 0.3,
+        stream: false,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`LLM API エラー (HTTP ${res.status}): ${body.slice(0, 300)}`);
+    }
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string | null } }>;
+    };
+    const content = json.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) {
+      throw new Error('ローカルLLMから空の応答が返りました。');
+    }
+    return { model, content };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function testLlmConnection(
+  settings: Pick<AppSettings, 'llmBaseUrl' | 'llmApiKey' | 'llmModel' | 'llmTemperature'>,
+  node: 'server' | 'runner',
+): Promise<LlmTestResult> {
+  const started = Date.now();
+  const baseUrl = normalizeBaseUrl(settings.llmBaseUrl);
+  try {
+    const { model, content } = await callLlmChat(
+      settings,
+      [
+        { role: 'system', content: '短く日本語で応答してください。' },
+        { role: 'user', content: '疎通テストです。「接続OK」とだけ返してください。' },
+      ],
+      30_000,
+    );
+    return {
+      ok: true,
+      node,
+      baseUrl,
+      model,
+      latencyMs: Date.now() - started,
+      replyPreview: content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 120),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      node,
+      baseUrl,
+      model: settings.llmModel || '(auto)',
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function generateSpecViaServer(
+  settings: AppSettings,
+  title: string,
+  memo: string,
+): Promise<{ spec: SpecDocument; markdown: string; model: string }> {
+  const { model, content } = await callLlmChat(settings, [
+    { role: 'system', content: buildSpecSystemPrompt() },
+    { role: 'user', content: buildSpecUserPrompt(title, memo) },
+  ]);
+  const parsed = extractJsonObject<Partial<SpecDocument>>(content);
+  const spec = normalizeSpecDocument(parsed, title, memo);
+  const markdown = renderSpecMarkdown(spec, memo);
+  return { spec, markdown, model };
+}

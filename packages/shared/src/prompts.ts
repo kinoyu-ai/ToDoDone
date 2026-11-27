@@ -1,0 +1,435 @@
+import type { CriterionEvaluation, SpecDocument, SpecFeedback, TestReport } from './types.js';
+
+export interface ReviewEvidence {
+  iteration: number;
+  agentSummary: string | null;
+  testReport: TestReport;
+}
+
+/**
+ * Strip thinking tags (e.g. Qwen3/DeepSeek <think>...</think>) and markdown fences,
+ * then extract and parse the outermost JSON object.
+ */
+export function extractJsonObject<T>(rawText: string): T {
+  const cleaned = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```json\s*/gi, '```')
+    .trim();
+
+  // Prefer fenced JSON block if present
+  const fenceMatch = cleaned.match(/```([\s\S]*?)```/);
+  const candidatePool = fenceMatch ? [fenceMatch[1].trim(), cleaned] : [cleaned];
+
+  for (const candidate of candidatePool) {
+    const start = candidate.indexOf('{');
+    if (start === -1) continue;
+
+    // Walk balanced braces while respecting JSON strings
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+
+    for (let i = start; i < candidate.length; i++) {
+      const ch = candidate[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+
+    if (end !== -1) {
+      const slice = candidate.slice(start, end + 1);
+      try {
+        return JSON.parse(slice) as T;
+      } catch {
+        // Try removing trailing commas before closing brackets/braces
+        const repaired = slice.replace(/,\s*([}\]])/g, '$1');
+        try {
+          return JSON.parse(repaired) as T;
+        } catch {
+          // continue searching
+        }
+      }
+    }
+  }
+
+  throw new Error('ローカルLLMの応答から有効なJSONを抽出できませんでした。');
+}
+
+export function sanitizeSlug(raw: string, fallbackSeed?: string): string {
+  const normalized = raw
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, 44);
+
+  if (normalized.length >= 3 && /^[a-z0-9]/.test(normalized)) {
+    return normalized;
+  }
+
+  const suffix = (fallbackSeed ?? Date.now().toString(36))
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(-6) || 'app';
+  return `project-${suffix}`;
+}
+
+export function normalizeSpecDocument(raw: Partial<SpecDocument>, fallbackTitle: string, memo: string): SpecDocument {
+  const ensureList = (val: unknown, fallback: string[]): string[] => {
+    if (!Array.isArray(val)) return fallback;
+    const items = val
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter((item) => item.length > 0);
+    return items.length > 0 ? items : fallback;
+  };
+
+  const title =
+    typeof raw.title === 'string' && raw.title.trim().length > 0
+      ? raw.title.trim()
+      : fallbackTitle.trim() || memo.trim().slice(0, 40) || '新規プロジェクト';
+
+  const projectSlug = sanitizeSlug(
+    typeof raw.projectSlug === 'string' ? raw.projectSlug : title,
+    fallbackTitle || memo,
+  );
+
+  return {
+    projectSlug,
+    title,
+    summary:
+      typeof raw.summary === 'string' && raw.summary.trim().length > 0
+        ? raw.summary.trim()
+        : memo.trim(),
+    targetUsers:
+      typeof raw.targetUsers === 'string' && raw.targetUsers.trim().length > 0
+        ? raw.targetUsers.trim()
+        : 'このツールを使って日常の作業を快適にしたい利用者',
+    userScenarios: ensureList(raw.userScenarios, [
+      '利用者がアプリやツールを開き、迷わず最初の操作を完了できる',
+    ]),
+    functionalRequirements: ensureList(raw.functionalRequirements, [
+      memo.trim() || 'メモに記載された目的を達成できること',
+    ]),
+    experienceNotes: ensureList(raw.experienceNotes, [
+      '専門知識がなくても直感的に使える分かりやすい見た目と操作性にする',
+    ]),
+    edgeCases: ensureList(raw.edgeCases, [
+      '入力が空や不正な場合でも壊れず、利用者に分かりやすく案内する',
+    ]),
+    acceptanceCriteria: ensureList(raw.acceptanceCriteria, [
+      'メモに書かれた主要な機能がすべて実際に動作する',
+      '基本的な利用フローを手動・自動テストの双方で確認できる',
+    ]),
+  };
+}
+
+export function normalizeSpecFeedback(
+  raw: Partial<SpecFeedback>,
+  spec: SpecDocument,
+  testOverallPassed: boolean,
+): SpecFeedback {
+  const criteriaResults: CriterionEvaluation[] = Array.isArray(raw.criteriaResults)
+    ? raw.criteriaResults
+        .filter((item): item is CriterionEvaluation => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          criterion: String(item.criterion ?? '').trim(),
+          met: Boolean(item.met),
+          note: String(item.note ?? '').trim(),
+        }))
+        .filter((item) => item.criterion.length > 0)
+    : spec.acceptanceCriteria.map((criterion) => ({
+        criterion,
+        met: Boolean(raw.passed) && testOverallPassed,
+        note: testOverallPassed ? '確認済み' : '自動テストが未通過のため再確認が必要です',
+      }));
+
+  const allCriteriaMet = criteriaResults.length > 0 && criteriaResults.every((c) => c.met);
+  // Hard safety guard: never mark passed if automated tests failed or any acceptance criterion is unmet
+  const passed = Boolean(raw.passed) && testOverallPassed && allCriteriaMet;
+
+  const rawScore = typeof raw.score === 'number' && Number.isFinite(raw.score) ? Math.round(raw.score) : passed ? 95 : 50;
+  const score = Math.max(0, Math.min(100, passed ? Math.max(rawScore, 80) : Math.min(rawScore, 79)));
+
+  const summary =
+    typeof raw.summary === 'string' && raw.summary.trim().length > 0
+      ? raw.summary.trim()
+      : passed
+        ? 'すべての受け入れ条件と自動テストを満たしています。'
+        : '仕様または自動テストに未達の項目があるため、改善が必要です。';
+
+  let feedbackForBuilder =
+    typeof raw.feedbackForBuilder === 'string' && raw.feedbackForBuilder.trim().length > 0
+      ? raw.feedbackForBuilder.trim()
+      : '';
+
+  if (!passed && !feedbackForBuilder) {
+    const unmet = criteriaResults.filter((c) => !c.met).map((c) => `- ${c.criterion}: ${c.note}`);
+    feedbackForBuilder = [
+      '以下の点について、仕様を満たすよう改善してください。',
+      ...unmet,
+      !testOverallPassed ? '- 自動テストまたは起動確認が正常に完了するようにしてください。' : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  const userFacingNotes =
+    typeof raw.userFacingNotes === 'string' && raw.userFacingNotes.trim().length > 0
+      ? raw.userFacingNotes.trim()
+      : summary;
+
+  return {
+    passed,
+    score,
+    summary,
+    criteriaResults,
+    feedbackForBuilder,
+    userFacingNotes,
+  };
+}
+
+/**
+ * Local LLM System Prompt for Specification Authoring.
+ * Strictly forbids technical / implementation instructions.
+ */
+export function buildSpecSystemPrompt(): string {
+  return [
+    'あなたは「非エンジニアのプロダクト企画者（仕様策定担当）」です。',
+    'ユーザーが書いた短いToDoメモから、開発担当者へ渡すための「仕様書（SPEC）」を作成します。',
+    '',
+    '【最重要ルール：技術的な指示は一切書かない】',
+    '- プログラミング言語、フレームワーク、ライブラリ、DB製品、CSS手法、ディレクトリ構成、関数名、API設計などの技術的な指定は**絶対に書かないでください**（技術選定は開発側に全面委任します）。',
+    '- ただし、ユーザー自身のメモに明示的に書かれた希望（例：「Chrome拡張にしたい」「CLIで動かしたい」等）だけは、プロダクト形態の要件として自然な日本語で反映して構いません。',
+    '- すべて「利用者が何を見て、どんな操作をして、どんな結果や体験を得られるべきか」という**仕様・振る舞い・体験の言葉**だけで記述してください。',
+    '- 受け入れ条件（acceptanceCriteria）は、完成後に第三者が「できた／できていない」を客観的に判定できる具体的な振る舞いで3〜7個書いてください。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一のJSONオブジェクトで出力してください（説明文や前置き不要）。',
+    '{',
+    '  "projectSlug": "短い英小文字とハイフンのみのリポジトリ名 (例: pomodoro-focus-timer)",',
+    '  "title": "分かりやすい日本語プロダクト名",',
+    '  "summary": "このプロダクトで実現したいことの要約（1〜2文）",',
+    '  "targetUsers": "想定する利用者と利用シーン",',
+    '  "userScenarios": ["具体的な利用の流れ1", "具体的な利用の流れ2"],',
+    '  "functionalRequirements": ["利用者視点でできること・振る舞い1", "振る舞い2"],',
+    '  "experienceNotes": ["使い心地・見やすさ・操作感の期待1", "期待2"],',
+    '  "edgeCases": ["入力ミス・空状態・異常時にどう振る舞うべきか1", "振る舞い2"],',
+    '  "acceptanceCriteria": ["検証可能な受け入れ条件1", "受け入れ条件2", "受け入れ条件3"]',
+    '}',
+  ].join('\n');
+}
+
+export function buildSpecUserPrompt(title: string, memo: string): string {
+  const lines = ['以下のユーザーメモをもとに、技術的指定を含まない純粋なプロダクト仕様書をJSONで作成してください。'];
+  if (title.trim()) {
+    lines.push('', `タイトル案: ${title.trim()}`);
+  }
+  lines.push('', 'メモ内容:', memo.trim());
+  return lines.join('\n');
+}
+
+export function renderSpecMarkdown(spec: SpecDocument, originalMemo: string): string {
+  const bullets = (items: string[]) => items.map((item) => `- ${item}`).join('\n');
+  const checklist = (items: string[]) => items.map((item, idx) => `- [ ] (${idx + 1}) ${item}`).join('\n');
+
+  return [
+    `# ${spec.title}`,
+    '',
+    `> ${spec.summary}`,
+    '',
+    '## 想定ユーザーと利用シーン',
+    spec.targetUsers,
+    '',
+    '## 利用シナリオ',
+    bullets(spec.userScenarios),
+    '',
+    '## 機能仕様（ユーザー視点の振る舞い）',
+    bullets(spec.functionalRequirements),
+    '',
+    '## 使い心地・体験の指針',
+    bullets(spec.experienceNotes),
+    '',
+    '## 例外・境界ケースでの振る舞い',
+    bullets(spec.edgeCases),
+    '',
+    '## 受け入れ条件（Acceptance Criteria）',
+    checklist(spec.acceptanceCriteria),
+    '',
+    '---',
+    '## 元のユーザーメモ',
+    originalMemo.trim(),
+    '',
+  ].join('\n');
+}
+
+/**
+ * Prompt delivered to the Orca coding agent on iteration 1.
+ * The local LLM wrote the spec; this wrapper only hands over SPEC.md and
+ * asks the coding agent to leave verifiable tests & README.
+ */
+export function buildOrcaInitialPrompt(spec: SpecDocument): string {
+  return [
+    `このリポジトリ直下の \`SPEC.md\` に記載されたプロダクト仕様「${spec.title}」を実現してください。`,
+    '',
+    '## 進め方のお願い',
+    '- 技術選定・アーキテクチャ・実装方法はあなたにお任せします。仕様書の体験と受け入れ条件を最も高い完成度で満たす形を選んでください。',
+    '- `SPEC.md` の「受け入れ条件」をすべて満たす実装を行い、実際に動作検証できる自動テストも作成して全テストが通ることを確認してください。',
+    '- 使い方とテスト方法を `README.md` に簡潔にまとめてください。',
+    '- 自動検証ツールが正確に動作確認できるよう、リポジトリ直下に `.tododone-verify.json` を置いてもらえると助かります（例: `{"kind":"web","buildCommand":"npm run build","testCommand":"npm test","startCommand":"npm run preview -- --port 4173","url":"http://127.0.0.1:4173"}` または CLI なら `{"kind":"cli","testCommand":"...","cliCommand":"..."}`）。',
+    '- 完了したら変更をコミットし（remote origin があれば push まで行い）、何を作りどのテストが通ったかを日本語で簡潔に報告してください。',
+  ].join('\n');
+}
+
+/**
+ * Prompt delivered to the Orca coding agent on feedback iterations (2..N).
+ */
+export function buildOrcaFeedbackPrompt(
+  spec: SpecDocument,
+  iteration: number,
+  feedbackFileRelPath: string,
+  feedbackText: string,
+  criteriaResults?: CriterionEvaluation[],
+): string {
+  const unmet = (criteriaResults ?? []).filter((c) => !c.met);
+  const lines = [
+    `「${spec.title}」の仕様確認（イテレーション ${iteration}）からのフィードバックです。`,
+    `詳細は \`${feedbackFileRelPath}\` にも保存しています。`,
+    '',
+    '## 仕様・体験面のフィードバック',
+    feedbackText.trim(),
+  ];
+
+  if (unmet.length > 0) {
+    lines.push('', '## 未達の受け入れ条件');
+    for (const item of unmet) {
+      lines.push(`- ${item.criterion}${item.note ? `（${item.note}）` : ''}`);
+    }
+  }
+
+  lines.push(
+    '',
+    '## お願い',
+    '- 上記の仕様フィードバックを解決し、受け入れ条件をすべて満たす状態に改善してください。',
+    '- 修正後、自動テスト（必要ならテスト追加も含め）を実行して全件パスすることを確認してください。',
+    '- 完了したらコミット（可能なら push）し、何を改善してどう確認できたかを日本語で簡潔に報告してください。',
+  );
+
+  return lines.join('\n');
+}
+
+/**
+ * Local LLM System Prompt for Spec-Based Evaluation & Feedback.
+ * Strictly evaluates against product behavior & acceptance criteria, NOT code internals.
+ */
+export function buildSpecReviewSystemPrompt(): string {
+  return [
+    'あなたは「プロダクトオーナー兼ユーザー視点の品質確認担当」です。',
+    '元の仕様書（SPEC）と、出来上がったプロダクトの自動テスト結果・起動確認結果・画面や出力のスナップショットを見比べて、仕様を満たしているか評価します。',
+    '',
+    '【最重要ルール：フィードバックは技術指示ではなく仕様・体験の言葉で書く】',
+    '- コードの書き方、ライブラリ変更、関数名、ファイル構造、CSS実装などの技術的指示は書かないでください。',
+    '- 「利用者が〇〇をしたときに△△になるべきだが、今は□□になっている」「受け入れ条件Xが確認できない」のように、**振る舞い・仕様・ユーザー体験の言葉**でフィードバックを書いてください。',
+    '- 自動テストが失敗している、エラーが出ている、または受け入れ条件のうち1つでも未達・未確認のものがある場合は、必ず `"passed": false` にしてください。',
+    '- テスト結果と実動作エビデンスがすべての受け入れ条件を満たしている場合のみ `"passed": true` にしてください。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一のJSONオブジェクトで出力してください（前置き・説明文不要）。',
+    '{',
+    '  "passed": true または false,',
+    '  "score": 0から100の整数,',
+    '  "summary": "全体評価の要約（日本語2〜3文）",',
+    '  "criteriaResults": [',
+    '    { "criterion": "受け入れ条件の文言", "met": true または false, "note": "判定理由（ユーザー視点・エビデンスベース）" }',
+    '  ],',
+    '  "feedbackForBuilder": "不合格の場合に開発側へ渡す仕様ベースの改善要望（合格時は空文字または軽微なコメント）",',
+    '  "userFacingNotes": "依頼者（メモを書いた本人）向けの分かりやすい完成・進捗レポート"',
+    '}',
+  ].join('\n');
+}
+
+export function buildSpecReviewUserPrompt(spec: SpecDocument, evidence: ReviewEvidence): string {
+  const { testReport, agentSummary, iteration } = evidence;
+
+  const commandsBlock =
+    testReport.commands.length > 0
+      ? testReport.commands
+          .map((c) => {
+            const output = [c.stdout, c.stderr].filter(Boolean).join('\n').trim().slice(0, 2200);
+            return [
+              `### [${c.passed ? 'PASS' : 'FAIL'}] ${c.label} (${c.durationMs}ms)`,
+              `コマンド: ${c.command}`,
+              `終了コード: ${c.exitCode ?? 'timeout/signal'}`,
+              output ? `出力抜粋:\n${output}` : '(出力なし)',
+            ].join('\n');
+          })
+          .join('\n\n')
+      : '(自動実行されたテストコマンドなし)';
+
+  const probeLines = [
+    `種別: ${testReport.runtimeProbe.kind}`,
+    testReport.runtimeProbe.url ? `URL: ${testReport.runtimeProbe.url}` : '',
+    testReport.runtimeProbe.httpStatus ? `HTTPステータス: ${testReport.runtimeProbe.httpStatus}` : '',
+    `メモ: ${testReport.runtimeProbe.notes}`,
+    testReport.runtimeProbe.browserSnapshot
+      ? `画面アクセシビリティスナップショット抜粋:\n${testReport.runtimeProbe.browserSnapshot.slice(0, 3500)}`
+      : '',
+    testReport.runtimeProbe.cliOutput
+      ? `CLI実行出力抜粋:\n${testReport.runtimeProbe.cliOutput.slice(0, 2500)}`
+      : '',
+  ].filter(Boolean);
+
+  return [
+    `# 評価対象: ${spec.title} (イテレーション ${iteration})`,
+    '',
+    '## 元の仕様書',
+    `概要: ${spec.summary}`,
+    `対象ユーザー: ${spec.targetUsers}`,
+    '機能要件:',
+    ...spec.functionalRequirements.map((r) => `- ${r}`),
+    '体験の指針:',
+    ...spec.experienceNotes.map((r) => `- ${r}`),
+    '例外ケース:',
+    ...spec.edgeCases.map((r) => `- ${r}`),
+    '受け入れ条件:',
+    ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
+    '',
+    '## 制作担当エージェントからの完了報告',
+    agentSummary ? agentSummary.slice(0, 2500) : '(報告テキスト未取得)',
+    '',
+    '## 自動テスト結果',
+    `総合判定: ${testReport.overallPassed ? 'PASS' : 'FAIL'}`,
+    `検出されたプロジェクト形式: ${testReport.detectedKind}`,
+    commandsBlock,
+    '',
+    '## 実動作プローブ（画面 / CLI確認）',
+    ...probeLines,
+    '',
+    '## README 抜粋',
+    testReport.readmeExcerpt ? testReport.readmeExcerpt.slice(0, 1500) : '(READMEなし)',
+    '',
+    '## 生成されたファイル概要',
+    testReport.filesSummary.slice(0, 40).join(', ') || '(ファイルなし)',
+    '',
+    '上記のエビデンスをもとに、仕様と受け入れ条件の観点だけで評価JSONを出力してください。',
+  ].join('\n');
+}

@@ -1,0 +1,373 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import type { RuntimeProbeResult, TestCommandResult, TestReport } from '@tododone/shared';
+import { killProcessTree, runShellCommand } from './exec.js';
+import { probeUrlWithOrcaBrowser } from './orca.js';
+
+interface VerifyConfig {
+  kind?: 'web' | 'cli' | 'static' | 'library';
+  installCommand?: string;
+  buildCommand?: string;
+  testCommand?: string;
+  startCommand?: string;
+  url?: string;
+  cliCommand?: string;
+}
+
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  '.next',
+  '.nuxt',
+  '.venv',
+  'venv',
+  '__pycache__',
+  'target',
+  '.tododone',
+]);
+
+function collectProjectFiles(rootDir: string, maxFiles = 120): string[] {
+  const files: string[] = [];
+  const walk = (dir: string, relBase: string) => {
+    if (files.length >= maxFiles) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (files.length >= maxFiles) return;
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(path.join(dir, entry.name), rel);
+      } else {
+        files.push(rel);
+      }
+    }
+  };
+  walk(rootDir, '');
+  return files;
+}
+
+function readVerifyConfig(projectDir: string): VerifyConfig | null {
+  const filePath = path.join(projectDir, '.tododone-verify.json');
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as VerifyConfig;
+  } catch {
+    return null;
+  }
+}
+
+function readReadmeExcerpt(projectDir: string): string {
+  for (const name of ['README.md', 'readme.md', 'README.txt']) {
+    const p = path.join(projectDir, name);
+    if (fs.existsSync(p)) {
+      try {
+        return fs.readFileSync(p, 'utf8').slice(0, 2500);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return '';
+}
+
+function readPackageJson(projectDir: string): { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> } | null {
+  const p = path.join(projectDir, 'package.json');
+  if (!fs.existsSync(p)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(p, 'utf8')) as {
+      scripts?: Record<string, string>;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+  } catch {
+    return null;
+  }
+}
+
+function stripHtmlToText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function waitForHttp(url: string, timeoutMs = 15_000): Promise<{ status: number; body: string } | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(t);
+      const body = await res.text();
+      return { status: res.status, body };
+    } catch {
+      await new Promise((r) => setTimeout(r, 600));
+    }
+  }
+  return null;
+}
+
+async function serveStaticAndProbe(
+  dir: string,
+  worktreeId?: string | null,
+): Promise<RuntimeProbeResult> {
+  const mimeMap: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+  };
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const rel = reqUrl.pathname === '/' ? '/index.html' : reqUrl.pathname;
+    const target = path.resolve(dir, `.${rel}`);
+    if (target.startsWith(path.resolve(dir)) && fs.existsSync(target) && fs.statSync(target).isFile()) {
+      const ext = path.extname(target).toLowerCase();
+      res.writeHead(200, { 'Content-Type': mimeMap[ext] ?? 'application/octet-stream' });
+      fs.createReadStream(target).pipe(res);
+      return;
+    }
+    const indexFallback = path.join(dir, 'index.html');
+    if (fs.existsSync(indexFallback)) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      fs.createReadStream(indexFallback).pipe(res);
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not Found');
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  const port = addr && typeof addr === 'object' ? addr.port : 0;
+  const url = `http://127.0.0.1:${port}/`;
+
+  try {
+    const httpRes = await waitForHttp(url, 5000);
+    const snapshot = await probeUrlWithOrcaBrowser(url, worktreeId).catch(() => null);
+    const textPreview = httpRes ? stripHtmlToText(httpRes.body).slice(0, 1800) : '';
+    return {
+      kind: 'static',
+      url,
+      httpStatus: httpRes?.status,
+      browserSnapshot: snapshot ?? (textPreview ? `[HTMLテキスト抜粋]\n${textPreview}` : undefined),
+      notes: snapshot
+        ? '静的ビルド/HTMLを一時配信し、Orca内蔵ブラウザで画面表示を確認しました。'
+        : '静的ビルド/HTMLを一時配信し、HTTP応答とHTML内容を確認しました。',
+    };
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+async function runWebServerProbe(
+  projectDir: string,
+  startCommand: string,
+  url: string,
+  worktreeId?: string | null,
+): Promise<RuntimeProbeResult> {
+  const child = spawn(startCommand, {
+    cwd: projectDir,
+    shell: true,
+    windowsHide: true,
+    env: { ...process.env, CI: 'true', BROWSER: 'none' },
+  });
+
+  let stderrTail = '';
+  child.stderr?.on('data', (d: Buffer) => {
+    stderrTail = (stderrTail + d.toString('utf8')).slice(-1500);
+  });
+
+  try {
+    const httpRes = await waitForHttp(url, 18_000);
+    if (!httpRes) {
+      return {
+        kind: 'web',
+        url,
+        notes: `Webサーバー起動 (${startCommand}) 後に ${url} へ接続できませんでした。${stderrTail ? `\nstderr: ${stderrTail}` : ''}`,
+      };
+    }
+
+    const snapshot = await probeUrlWithOrcaBrowser(url, worktreeId).catch(() => null);
+    const textPreview = stripHtmlToText(httpRes.body).slice(0, 1800);
+    return {
+      kind: 'web',
+      url,
+      httpStatus: httpRes.status,
+      browserSnapshot: snapshot ?? (textPreview ? `[HTMLテキスト抜粋]\n${textPreview}` : undefined),
+      notes: snapshot
+        ? `アプリを起動し HTTP ${httpRes.status} とOrcaブラウザの画面要素を確認しました。`
+        : `アプリを起動し HTTP ${httpRes.status} の応答を確認しました。`,
+    };
+  } finally {
+    killProcessTree(child.pid);
+  }
+}
+
+export async function runAutomatedVerification(params: {
+  projectDir: string;
+  timeoutSeconds: number;
+  worktreeId?: string | null;
+  onLog?: (msg: string) => void;
+}): Promise<TestReport> {
+  const { projectDir, timeoutSeconds, worktreeId, onLog } = params;
+  const timeoutMs = Math.max(15, timeoutSeconds) * 1000;
+  const verifyConfig = readVerifyConfig(projectDir);
+  const filesSummary = collectProjectFiles(projectDir);
+  const readmeExcerpt = readReadmeExcerpt(projectDir);
+  const pkg = readPackageJson(projectDir);
+  const commands: TestCommandResult[] = [];
+
+  const execAndRecord = async (label: string, command: string) => {
+    onLog?.(`検証コマンド実行中 [${label}]: ${command}`);
+    const res = await runShellCommand(command, { cwd: projectDir, timeoutMs });
+    const passed = !res.timedOut && res.exitCode === 0;
+    commands.push({
+      label,
+      command,
+      exitCode: res.exitCode,
+      passed,
+      durationMs: res.durationMs,
+      stdout: res.stdout.slice(-4000),
+      stderr: (res.timedOut ? `[TIMEOUT ${timeoutSeconds}s]\n` : '') + res.stderr.slice(-4000),
+    });
+    return passed;
+  };
+
+  let detectedKind = verifyConfig?.kind ?? 'unknown';
+
+  // 1. Optional dependency install
+  if (verifyConfig?.installCommand) {
+    await execAndRecord('install', verifyConfig.installCommand);
+  } else if (pkg && !fs.existsSync(path.join(projectDir, 'node_modules'))) {
+    const hasDeps =
+      Object.keys(pkg.dependencies ?? {}).length > 0 ||
+      Object.keys(pkg.devDependencies ?? {}).length > 0;
+    if (hasDeps) {
+      await execAndRecord('npm install', 'npm install --no-audit --no-fund');
+    }
+  }
+
+  // 2. Build & Test commands
+  if (verifyConfig?.buildCommand || verifyConfig?.testCommand) {
+    if (verifyConfig.buildCommand) {
+      await execAndRecord('build', verifyConfig.buildCommand);
+    }
+    if (verifyConfig.testCommand) {
+      await execAndRecord('test', verifyConfig.testCommand);
+    }
+  } else if (pkg) {
+    detectedKind = detectedKind === 'unknown' ? 'node' : detectedKind;
+    if (pkg.scripts?.build) {
+      await execAndRecord('build', 'npm run build');
+    }
+    if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
+      await execAndRecord('test', 'npm test');
+    }
+  } else if (
+    fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
+    fs.existsSync(path.join(projectDir, 'pytest.ini')) ||
+    fs.existsSync(path.join(projectDir, 'requirements.txt')) ||
+    filesSummary.some((f) => f.endsWith('.py'))
+  ) {
+    detectedKind = detectedKind === 'unknown' ? 'python' : detectedKind;
+    const hasPyTests = filesSummary.some(
+      (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
+    );
+    if (hasPyTests) {
+      const pytestOk = await execAndRecord('pytest', 'pytest -q');
+      if (!pytestOk && commands[commands.length - 1]?.stderr.toLowerCase().includes('not recognized')) {
+        commands.pop();
+        await execAndRecord('unittest', 'python -m unittest discover -v');
+      }
+    }
+  } else if (fs.existsSync(path.join(projectDir, 'go.mod'))) {
+    detectedKind = detectedKind === 'unknown' ? 'go' : detectedKind;
+    await execAndRecord('go test', 'go test ./...');
+  } else if (fs.existsSync(path.join(projectDir, 'Cargo.toml'))) {
+    detectedKind = detectedKind === 'unknown' ? 'rust' : detectedKind;
+    await execAndRecord('cargo test', 'cargo test');
+  }
+
+  // 3. Runtime / UI / CLI smoke probe
+  let runtimeProbe: RuntimeProbeResult = {
+    kind: 'none',
+    notes: '実行可能なWeb画面やCLIプローブ設定は検出されませんでした。',
+  };
+
+  if (verifyConfig?.startCommand && verifyConfig?.url) {
+    detectedKind = 'web';
+    onLog?.(`Webアプリを起動して画面を確認中: ${verifyConfig.url}`);
+    runtimeProbe = await runWebServerProbe(
+      projectDir,
+      verifyConfig.startCommand,
+      verifyConfig.url,
+      worktreeId,
+    );
+  } else if (verifyConfig?.cliCommand) {
+    detectedKind = 'cli';
+    onLog?.(`CLI動作プローブを実行中: ${verifyConfig.cliCommand}`);
+    const cliRes = await runShellCommand(verifyConfig.cliCommand, {
+      cwd: projectDir,
+      timeoutMs: Math.min(timeoutMs, 30_000),
+    });
+    runtimeProbe = {
+      kind: 'cli',
+      cliOutput: [cliRes.stdout, cliRes.stderr].filter(Boolean).join('\n').slice(0, 3500),
+      notes: `CLIプローブ終了コード: ${cliRes.exitCode ?? 'timeout'}`,
+    };
+  } else {
+    // Auto-detect static web entry points (dist/index.html or root index.html)
+    const distDir = path.join(projectDir, 'dist');
+    if (fs.existsSync(path.join(distDir, 'index.html'))) {
+      detectedKind = 'web';
+      onLog?.('ビルド済み dist/index.html を一時配信して画面を確認中...');
+      runtimeProbe = await serveStaticAndProbe(distDir, worktreeId);
+    } else if (fs.existsSync(path.join(projectDir, 'index.html'))) {
+      detectedKind = 'static';
+      onLog?.('index.html を一時配信して画面を確認中...');
+      runtimeProbe = await serveStaticAndProbe(projectDir, worktreeId);
+    }
+  }
+
+  // Check that real deliverables were created beyond initial scaffold files
+  const substantiveFiles = filesSummary.filter(
+    (f) => f !== 'SPEC.md' && f !== '.gitignore' && f !== '.tododone-verify.json',
+  );
+  const commandsAllPassed = commands.every((c) => c.passed);
+  const webProbeHealthy =
+    runtimeProbe.kind === 'web' || runtimeProbe.kind === 'static'
+      ? typeof runtimeProbe.httpStatus === 'number' &&
+        runtimeProbe.httpStatus >= 200 &&
+        runtimeProbe.httpStatus < 400
+      : true;
+  const hasAnyVerification = commands.length > 0 || runtimeProbe.kind !== 'none';
+
+  const overallPassed =
+    substantiveFiles.length > 0 && commandsAllPassed && webProbeHealthy && hasAnyVerification;
+
+  return {
+    overallPassed,
+    detectedKind,
+    commands,
+    runtimeProbe,
+    filesSummary,
+    readmeExcerpt,
+    executedAt: new Date().toISOString(),
+  };
+}

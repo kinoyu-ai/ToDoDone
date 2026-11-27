@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.local
+.tododone-runner.json
+data/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+Thumbs.db

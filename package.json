@@ -1,0 +1,24 @@
+{
+  "name": "tododone",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Write what you want to build as a ToDo memo; a local LLM turns it into a pure product spec, creates the repo, drives Orca agents, runs automated tests, and loops spec-based feedback until Done.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @tododone/shared && npm run build -w @tododone/server && npm run build -w @tododone/runner && npm run build -w @tododone/web",
+    "test": "npm run test -w @tododone/shared && npm run test -w @tododone/server && npm run test -w @tododone/runner",
+    "dev:server": "npm run dev -w @tododone/server",
+    "dev:web": "npm run dev -w @tododone/web",
+    "dev:runner": "npm run dev -w @tododone/runner",
+    "start:server": "npm run start -w @tododone/server",
+    "start:runner": "npm run start -w @tododone/runner"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

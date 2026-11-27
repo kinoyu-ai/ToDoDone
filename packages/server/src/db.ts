@@ -1,0 +1,479 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type CreateTaskInput,
+  type SpecDocument,
+  type SpecFeedback,
+  type Task,
+  type TaskDetail,
+  type TaskEvent,
+  type TaskIteration,
+  type TaskStatus,
+  type TestReport,
+} from '@tododone/shared';
+
+interface TaskRow {
+  id: string;
+  title: string;
+  memo: string;
+  status: string;
+  agent: string;
+  max_iterations: number;
+  current_iteration: number;
+  auto_start: number;
+  spec_only: number;
+  project_slug: string | null;
+  local_path: string | null;
+  github_url: string | null;
+  orca_repo_id: string | null;
+  orca_worktree_id: string | null;
+  orca_session_id: string | null;
+  orca_handle: string | null;
+  orca_surface: string | null;
+  spec_json: string | null;
+  spec_markdown: string | null;
+  last_error: string | null;
+  pending_user_feedback: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface IterationRow {
+  id: string;
+  task_id: string;
+  iteration: number;
+  kind: string;
+  instruction_sent: string;
+  agent_summary: string | null;
+  test_report_json: string | null;
+  feedback_json: string | null;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+}
+
+interface EventRow {
+  id: number;
+  task_id: string;
+  level: string;
+  phase: string;
+  message: string;
+  created_at: string;
+}
+
+function safeJsonParse<T>(value: string | null): T | null {
+  if (!value) return null;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return null;
+  }
+}
+
+function rowToTask(row: TaskRow): Task {
+  return {
+    id: row.id,
+    title: row.title,
+    memo: row.memo,
+    status: row.status as TaskStatus,
+    agent: row.agent,
+    maxIterations: row.max_iterations,
+    currentIteration: row.current_iteration,
+    autoStart: Boolean(row.auto_start),
+    specOnly: Boolean(row.spec_only),
+    projectSlug: row.project_slug,
+    localPath: row.local_path,
+    githubUrl: row.github_url,
+    orcaRepoId: row.orca_repo_id,
+    orcaWorktreeId: row.orca_worktree_id,
+    orcaSessionId: row.orca_session_id,
+    orcaHandle: row.orca_handle,
+    orcaSurface: (row.orca_surface as Task['orcaSurface']) ?? null,
+    specJson: safeJsonParse<SpecDocument>(row.spec_json),
+    specMarkdown: row.spec_markdown,
+    lastError: row.last_error,
+    pendingUserFeedback: row.pending_user_feedback,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToIteration(row: IterationRow): TaskIteration {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    iteration: row.iteration,
+    kind: row.kind as TaskIteration['kind'],
+    instructionSent: row.instruction_sent,
+    agentSummary: row.agent_summary,
+    testReport: safeJsonParse<TestReport>(row.test_report_json),
+    feedback: safeJsonParse<SpecFeedback>(row.feedback_json),
+    status: row.status as TaskIteration['status'],
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+  };
+}
+
+function rowToEvent(row: EventRow): TaskEvent {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    level: row.level as TaskEvent['level'],
+    phase: row.phase,
+    message: row.message,
+    createdAt: row.created_at,
+  };
+}
+
+export class AppDatabase {
+  private db: DatabaseSync;
+
+  constructor(dbPath: string) {
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS kv_store (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        memo TEXT NOT NULL,
+        status TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        max_iterations INTEGER NOT NULL,
+        current_iteration INTEGER NOT NULL DEFAULT 0,
+        auto_start INTEGER NOT NULL DEFAULT 1,
+        spec_only INTEGER NOT NULL DEFAULT 0,
+        project_slug TEXT,
+        local_path TEXT,
+        github_url TEXT,
+        orca_repo_id TEXT,
+        orca_worktree_id TEXT,
+        orca_session_id TEXT,
+        orca_handle TEXT,
+        orca_surface TEXT,
+        spec_json TEXT,
+        spec_markdown TEXT,
+        last_error TEXT,
+        pending_user_feedback TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS task_iterations (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        iteration INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        instruction_sent TEXT NOT NULL,
+        agent_summary TEXT,
+        test_report_json TEXT,
+        feedback_json TEXT,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_iterations_task ON task_iterations(task_id, iteration);
+
+      CREATE TABLE IF NOT EXISTS task_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        level TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id, id);
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  getKv(key: string): string | null {
+    const stmt = this.db.prepare('SELECT value FROM kv_store WHERE key = ?');
+    const row = stmt.get(key) as { value: string } | undefined;
+    return row ? row.value : null;
+  }
+
+  setKv(key: string, value: string): void {
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(`
+      INSERT INTO kv_store (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `);
+    stmt.run(key, value, now);
+  }
+
+  getOrCreateRunnerToken(envToken?: string): string {
+    if (envToken && envToken.trim().length >= 8) {
+      return envToken.trim();
+    }
+    const existing = this.getKv('runner_token');
+    if (existing) return existing;
+    const generated = crypto.randomBytes(24).toString('hex');
+    this.setKv('runner_token', generated);
+    return generated;
+  }
+
+  getSettings(): AppSettings {
+    const raw = this.getKv('app_settings');
+    const parsed = safeJsonParse<Partial<AppSettings>>(raw);
+    return { ...DEFAULT_SETTINGS, ...(parsed ?? {}) };
+  }
+
+  updateSettings(patch: Partial<AppSettings>): AppSettings {
+    const current = this.getSettings();
+    const merged: AppSettings = {
+      ...current,
+      ...patch,
+      llmTemperature:
+        typeof patch.llmTemperature === 'number' && Number.isFinite(patch.llmTemperature)
+          ? Math.max(0, Math.min(1.5, patch.llmTemperature))
+          : current.llmTemperature,
+      defaultMaxIterations:
+        typeof patch.defaultMaxIterations === 'number' && Number.isFinite(patch.defaultMaxIterations)
+          ? Math.max(1, Math.min(10, Math.round(patch.defaultMaxIterations)))
+          : current.defaultMaxIterations,
+      agentTimeoutMinutes:
+        typeof patch.agentTimeoutMinutes === 'number' && Number.isFinite(patch.agentTimeoutMinutes)
+          ? Math.max(2, Math.min(180, Math.round(patch.agentTimeoutMinutes)))
+          : current.agentTimeoutMinutes,
+      testTimeoutSeconds:
+        typeof patch.testTimeoutSeconds === 'number' && Number.isFinite(patch.testTimeoutSeconds)
+          ? Math.max(15, Math.min(900, Math.round(patch.testTimeoutSeconds)))
+          : current.testTimeoutSeconds,
+    };
+    this.setKv('app_settings', JSON.stringify(merged));
+    return merged;
+  }
+
+  listTasks(): Task[] {
+    const stmt = this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC');
+    const rows = stmt.all() as unknown as TaskRow[];
+    return rows.map(rowToTask);
+  }
+
+  getTask(id: string): Task | null {
+    const stmt = this.db.prepare('SELECT * FROM tasks WHERE id = ?');
+    const row = stmt.get(id) as unknown as TaskRow | undefined;
+    return row ? rowToTask(row) : null;
+  }
+
+  getTaskDetail(id: string): TaskDetail | null {
+    const task = this.getTask(id);
+    if (!task) return null;
+    const iterations = this.listIterations(id);
+    const events = this.listEvents(id, 300);
+    return { ...task, iterations, events };
+  }
+
+  createTask(input: CreateTaskInput): Task {
+    const settings = this.getSettings();
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const memo = input.memo.trim();
+    const derivedTitle =
+      input.title && input.title.trim().length > 0
+        ? input.title.trim()
+        : memo.split(/\r?\n/)[0].trim().slice(0, 60) || '無題のアイデア';
+    const autoStart = input.autoStart !== undefined ? input.autoStart : true;
+    const specOnly = Boolean(input.specOnly);
+    const status: TaskStatus = autoStart ? 'queued' : 'draft';
+    const agent = (input.agent && input.agent.trim()) || settings.defaultAgent || 'antigravity';
+    const maxIterations = Math.max(
+      1,
+      Math.min(10, Math.round(input.maxIterations ?? settings.defaultMaxIterations)),
+    );
+
+    const stmt = this.db.prepare(`
+      INSERT INTO tasks (
+        id, title, memo, status, agent, max_iterations, current_iteration,
+        auto_start, spec_only, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+    `);
+    stmt.run(
+      id,
+      derivedTitle,
+      memo,
+      status,
+      agent,
+      maxIterations,
+      autoStart ? 1 : 0,
+      specOnly ? 1 : 0,
+      now,
+      now,
+    );
+
+    return this.getTask(id)!;
+  }
+
+  patchTask(id: string, patch: Partial<Task>): Task | null {
+    const existing = this.getTask(id);
+    if (!existing) return null;
+
+    const merged: Task = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const stmt = this.db.prepare(`
+      UPDATE tasks SET
+        title = ?,
+        memo = ?,
+        status = ?,
+        agent = ?,
+        max_iterations = ?,
+        current_iteration = ?,
+        auto_start = ?,
+        spec_only = ?,
+        project_slug = ?,
+        local_path = ?,
+        github_url = ?,
+        orca_repo_id = ?,
+        orca_worktree_id = ?,
+        orca_session_id = ?,
+        orca_handle = ?,
+        orca_surface = ?,
+        spec_json = ?,
+        spec_markdown = ?,
+        last_error = ?,
+        pending_user_feedback = ?,
+        updated_at = ?
+      WHERE id = ?
+    `);
+
+    stmt.run(
+      merged.title,
+      merged.memo,
+      merged.status,
+      merged.agent,
+      merged.maxIterations,
+      merged.currentIteration,
+      merged.autoStart ? 1 : 0,
+      merged.specOnly ? 1 : 0,
+      merged.projectSlug,
+      merged.localPath,
+      merged.githubUrl,
+      merged.orcaRepoId,
+      merged.orcaWorktreeId,
+      merged.orcaSessionId,
+      merged.orcaHandle,
+      merged.orcaSurface,
+      merged.specJson ? JSON.stringify(merged.specJson) : null,
+      merged.specMarkdown,
+      merged.lastError,
+      merged.pendingUserFeedback,
+      merged.updatedAt,
+      id,
+    );
+
+    return this.getTask(id);
+  }
+
+  deleteTask(id: string): boolean {
+    const stmt = this.db.prepare('DELETE FROM tasks WHERE id = ?');
+    const result = stmt.run(id);
+    return Number(result.changes) > 0;
+  }
+
+  nextQueuedTask(): Task | null {
+    const stmt = this.db.prepare(
+      "SELECT * FROM tasks WHERE status = 'queued' ORDER BY updated_at ASC LIMIT 1",
+    );
+    const row = stmt.get() as unknown as TaskRow | undefined;
+    return row ? rowToTask(row) : null;
+  }
+
+  listIterations(taskId: string): TaskIteration[] {
+    const stmt = this.db.prepare(
+      'SELECT * FROM task_iterations WHERE task_id = ? ORDER BY iteration ASC, started_at ASC',
+    );
+    const rows = stmt.all(taskId) as unknown as IterationRow[];
+    return rows.map(rowToIteration);
+  }
+
+  upsertIteration(iter: TaskIteration): TaskIteration {
+    const stmt = this.db.prepare(`
+      INSERT INTO task_iterations (
+        id, task_id, iteration, kind, instruction_sent, agent_summary,
+        test_report_json, feedback_json, status, started_at, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        iteration = excluded.iteration,
+        kind = excluded.kind,
+        instruction_sent = excluded.instruction_sent,
+        agent_summary = excluded.agent_summary,
+        test_report_json = excluded.test_report_json,
+        feedback_json = excluded.feedback_json,
+        status = excluded.status,
+        started_at = excluded.started_at,
+        finished_at = excluded.finished_at
+    `);
+    stmt.run(
+      iter.id,
+      iter.taskId,
+      iter.iteration,
+      iter.kind,
+      iter.instructionSent,
+      iter.agentSummary,
+      iter.testReport ? JSON.stringify(iter.testReport) : null,
+      iter.feedback ? JSON.stringify(iter.feedback) : null,
+      iter.status,
+      iter.startedAt,
+      iter.finishedAt,
+    );
+    return iter;
+  }
+
+  addEvent(
+    taskId: string,
+    level: TaskEvent['level'],
+    phase: string,
+    message: string,
+  ): TaskEvent {
+    const createdAt = new Date().toISOString();
+    const stmt = this.db.prepare(
+      'INSERT INTO task_events (task_id, level, phase, message, created_at) VALUES (?, ?, ?, ?, ?)',
+    );
+    const result = stmt.run(taskId, level, phase, message, createdAt);
+    return {
+      id: Number(result.lastInsertRowid),
+      taskId,
+      level,
+      phase,
+      message,
+      createdAt,
+    };
+  }
+
+  listEvents(taskId: string, limit = 200): TaskEvent[] {
+    const stmt = this.db.prepare(
+      'SELECT * FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT ?',
+    );
+    const rows = stmt.all(taskId, limit) as unknown as EventRow[];
+    return rows.reverse().map(rowToEvent);
+  }
+}
