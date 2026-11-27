@@ -612,6 +612,53 @@ function buildTerminalHandleMap(terminals: RawTerminalRow[]): Map<string, string
   return map;
 }
 
+const projectDescCache = new Map<string, { value: string | null; cachedAt: number }>();
+
+function readProjectBriefDescription(projectPath: string): string | null {
+  const now = Date.now();
+  const cached = projectDescCache.get(projectPath);
+  if (cached && now - cached.cachedAt < 5 * 60_000) {
+    return cached.value;
+  }
+
+  let summary: string | null = null;
+  try {
+    if (fs.existsSync(projectPath) && fs.statSync(projectPath).isDirectory()) {
+      // 1. Prefer SPEC.md (for ToDoDone projects) or README.md
+      for (const file of ['SPEC.md', 'README.md', 'readme.md']) {
+        const p = path.join(projectPath, file);
+        if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+          const text = fs.readFileSync(p, 'utf8').slice(0, 1500);
+          const lines = text
+            .split(/\r?\n/)
+            .map((l) => l.replace(/^[#>*\-\s`]+/, '').trim())
+            .filter((l) => l.length >= 4 && !/^https?:\/\//.test(l) && !/^\[!\[/.test(l));
+          if (lines.length > 0) {
+            summary = lines.slice(0, 4).join(' / ').slice(0, 320);
+            break;
+          }
+        }
+      }
+
+      // 2. Fallback to package.json description
+      if (!summary) {
+        const pkgPath = path.join(projectPath, 'package.json');
+        if (fs.existsSync(pkgPath)) {
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { description?: string };
+          if (typeof pkg.description === 'string' && pkg.description.trim()) {
+            summary = pkg.description.trim().slice(0, 300);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore unreadable dirs
+  }
+
+  projectDescCache.set(projectPath, { value: summary, cachedAt: now });
+  return summary;
+}
+
 export async function getOrcaOverview(): Promise<OrcaOverview> {
   const [repoRes, psRes, agentListRes, termRes, inboxRes] = await Promise.all([
     runOrcaJson<{ repos?: RawOrcaRepo[] }>(['repo', 'list'], 15_000),
@@ -636,11 +683,13 @@ export async function getOrcaOverview(): Promise<OrcaOverview> {
 
   const projectsById = new Map<string, OrcaProjectSummary>();
   for (const r of repos) {
+    const name = r.displayName || path.basename(r.path) || r.path;
     projectsById.set(r.id, {
       repoId: r.id,
-      name: r.displayName || path.basename(r.path) || r.path,
+      name,
       path: r.path,
       kind: r.kind === 'folder' ? 'folder' : 'git',
+      description: name === '~' ? null : readProjectBriefDescription(r.path),
       remoteUrl: r.gitRemoteIdentity?.remoteUrl ?? null,
       worktrees: [],
       activeAgentCount: 0,
@@ -726,6 +775,7 @@ export async function getOrcaOverview(): Promise<OrcaOverview> {
         name: wt.repo || path.basename(wt.path),
         path: wt.path,
         kind: 'git',
+        description: readProjectBriefDescription(wt.path),
         remoteUrl: null,
         worktrees: [],
         activeAgentCount: 0,

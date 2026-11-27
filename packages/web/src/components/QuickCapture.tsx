@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Loader2, Plus, SlidersHorizontal } from 'lucide-react';
+import { CornerDownLeft, Loader2, SlidersHorizontal } from 'lucide-react';
 import type { AppSettings, CreateTaskInput, InstalledAgentInfo } from '@tododone/shared';
 
 interface QuickCaptureProps {
@@ -60,9 +60,22 @@ export function QuickCapture({ settings, agents, onCreate }: QuickCaptureProps) 
           onChange={(e) => setMemo(e.target.value)}
           onKeyDown={handleKeyDown}
           rows={3}
-          placeholder="メモを追加（Enterで追加 / Shift+Enterで改行）&#10;例：読書記録アプリが欲しい / macuiの通知を改善"
-          className="w-full resize-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:bg-white focus:outline-none"
+          placeholder="思いついたことを書くだけ（Enterで追加）&#10;既存プロジェクトに合う内容は自動で振り分け、新規なら作ってテストまで進めます"
+          className="w-full resize-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 pr-10 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:bg-white focus:outline-none"
         />
+        <button
+          type="button"
+          disabled={!memo.trim() || submitting}
+          onClick={() => void addMemo()}
+          title="メモを追加 (Enter)"
+          className="absolute bottom-2.5 right-2 flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent)] text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-30"
+        >
+          {submitting ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+          ) : (
+            <CornerDownLeft className="h-3.5 w-3.5" strokeWidth={2} />
+          )}
+        </button>
       </div>
 
       {showOptions && (
@@ -106,45 +119,29 @@ export function QuickCapture({ settings, agents, onCreate }: QuickCaptureProps) 
               onChange={(e) => setAutoWatch(e.target.checked)}
               className="h-3.5 w-3.5 accent-[var(--accent)]"
             />
-            <span>このメモをローカルLLMの自動検知対象にする</span>
+            <span>ローカルLLMによる自動振り分け・実行の対象にする</span>
           </label>
         </div>
       )}
 
-      <div className="mt-2 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowOptions((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11.5px] font-medium transition-colors ${
-              showOptions
-                ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
-                : 'text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-secondary)]'
-            }`}
-          >
-            <SlidersHorizontal className="h-3 w-3" strokeWidth={1.75} />
-            オプション
-          </button>
-
-          <span className="truncate text-[11.5px] text-[var(--ink-muted)]">
-            {settings.autoDetectEnabled && autoWatch
-              ? `追加の${settings.autoDetectDelaySeconds}秒後に自動検知`
-              : '自動検知オフ（メモのみ追加）'}
-          </span>
-        </div>
+      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--ink-muted)]">
+        <span className="truncate">
+          {settings.autoDetectEnabled && autoWatch
+            ? `プロジェクト選択不要 · 追加の${settings.autoDetectDelaySeconds}秒後に自動振り分け`
+            : '自動検知オフ（メモのみ追加）'}
+        </span>
 
         <button
           type="button"
-          disabled={!memo.trim() || submitting}
-          onClick={() => void addMemo()}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-45"
+          onClick={() => setShowOptions((v) => !v)}
+          className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] transition-colors ${
+            showOptions
+              ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+              : 'hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-secondary)]'
+          }`}
         >
-          {submitting ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-          ) : (
-            <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-          )}
-          メモを追加
+          <SlidersHorizontal className="h-3 w-3" strokeWidth={1.75} />
+          調整
         </button>
       </div>
     </div>

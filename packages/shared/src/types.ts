@@ -204,7 +204,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   testTimeoutSeconds: 120,
   autoStartLmStudio: true,
   autoDetectEnabled: true,
-  autoDetectDelaySeconds: 6,
+  autoDetectDelaySeconds: 4,
 };
 
 export interface CreateTaskInput {
@@ -277,6 +277,7 @@ export interface OrcaProjectSummary {
   name: string;
   path: string;
   kind: 'git' | 'folder';
+  description: string | null;
   remoteUrl: string | null;
   worktrees: OrcaWorktreeSummary[];
   activeAgentCount: number;

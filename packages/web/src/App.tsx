@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Circle,
   FolderGit2,
-  ListTodo,
   Loader2,
   MessageSquare,
   Radio,
@@ -37,9 +36,25 @@ import { SettingsDrawer } from './components/SettingsDrawer';
 import { TaskDetail } from './components/TaskDetail';
 import { STATUS_META, formatRelativeTime } from './statusMeta';
 
-type ViewMode = 'memos' | 'orca';
-type MemoFilterMode = 'all' | 'active' | 'review' | 'done';
-type OrcaFilterMode = 'all' | 'attention' | 'working';
+type FilterMode = 'all' | 'active' | 'attention' | 'done';
+
+type Selection =
+  | { kind: 'task'; taskId: string }
+  | { kind: 'orca_session'; sessionId: string; repoId: string }
+  | { kind: 'orca_project'; repoId: string }
+  | null;
+
+interface UnifiedProjectGroup {
+  repoId: string;
+  name: string;
+  description: string | null;
+  orcaProject: OrcaProjectSummary | null;
+  tasks: Task[];
+  sessions: Array<{ worktree: OrcaWorktreeSummary; agent: OrcaAgentSummary }>;
+  activeCount: number;
+  attentionCount: number;
+  lastActivityAt: number;
+}
 
 const EMPTY_RUNNER: RunnerStatus = {
   connected: false,
@@ -54,33 +69,32 @@ const EMPTY_RUNNER: RunnerStatus = {
 };
 
 export function App() {
-  const [viewMode, setViewMode] = useState<ViewMode>('memos');
-
-  // ToDoDone Memos state
+  // Data state
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [selectedDetail, setSelectedDetail] = useState<TaskDetailType | null>(null);
-  const [memoFilter, setMemoFilter] = useState<MemoFilterMode>('all');
-  const [memoSearch, setMemoSearch] = useState('');
-
-  // Live Orca Projects & Q&A state
   const [orcaOverview, setOrcaOverview] = useState<OrcaOverview>(EMPTY_ORCA_OVERVIEW);
-  const [orcaFilter, setOrcaFilter] = useState<OrcaFilterMode>('all');
-  const [orcaSearch, setOrcaSearch] = useState('');
-  const [selectedOrcaSessionId, setSelectedOrcaSessionId] = useState<string | null>(null);
-  const [selectedOrcaRepoId, setSelectedOrcaRepoId] = useState<string | null>(null);
-  const [refreshingOrca, setRefreshingOrca] = useState(false);
-  const [inboxDrafts, setInboxDrafts] = useState<Record<string, string>>({});
-  const [sendingInboxId, setSendingInboxId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Selection>(null);
+  const [selectedDetail, setSelectedDetail] = useState<TaskDetailType | null>(null);
+
+  // Unified filters
+  const [filter, setFilter] = useState<FilterMode>('all');
+  const [search, setSearch] = useState('');
+
+  // Inline quick-reply drafts for waiting questions (zero-navigation Q&A)
+  const [quickReplyDrafts, setQuickReplyDrafts] = useState<Record<string, string>>({});
+  const [sendingReplyKey, setSendingReplyKey] = useState<string | null>(null);
 
   // Shared runtime state
   const [runner, setRunner] = useState<RunnerStatus>(EMPTY_RUNNER);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [wsConnected, setWsConnected] = useState(false);
+  const [refreshingOrca, setRefreshingOrca] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [toast, setToast] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const selectionRef = useRef<Selection>(null);
+  selectionRef.current = selection;
 
   const hasPendingAutoDetect = useMemo(
     () =>
@@ -95,9 +109,6 @@ export function App() {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [hasPendingAutoDetect]);
-
-  const selectedTaskIdRef = useRef<string | null>(null);
-  selectedTaskIdRef.current = selectedTaskId;
 
   const showToast = useCallback((text: string, kind: 'error' | 'info' = 'info') => {
     setToast({ text, kind });
@@ -150,8 +161,22 @@ export function App() {
               if (msg.orcaOverview) {
                 setOrcaOverview(msg.orcaOverview);
               }
-              if (!selectedTaskIdRef.current && msg.tasks.length > 0) {
-                setSelectedTaskId(msg.tasks[0].id);
+              if (!selectionRef.current) {
+                if (msg.tasks.length > 0) {
+                  setSelection({ kind: 'task', taskId: msg.tasks[0].id });
+                } else if (msg.orcaOverview) {
+                  for (const proj of msg.orcaOverview.projects) {
+                    const firstAgent = proj.worktrees.flatMap((w) => w.agents)[0];
+                    if (firstAgent) {
+                      setSelection({
+                        kind: 'orca_session',
+                        sessionId: firstAgent.orcaSessionId,
+                        repoId: proj.repoId,
+                      });
+                      break;
+                    }
+                  }
+                }
               }
               break;
             }
@@ -170,8 +195,8 @@ export function App() {
             }
             case 'task_deleted': {
               setTasks((prev) => prev.filter((t) => t.id !== msg.taskId));
-              if (selectedTaskIdRef.current === msg.taskId) {
-                setSelectedTaskId(null);
+              if (selectionRef.current?.kind === 'task' && selectionRef.current.taskId === msg.taskId) {
+                setSelection(null);
                 setSelectedDetail(null);
                 setMobileShowDetail(false);
               }
@@ -237,118 +262,170 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (selectedTaskId) {
-      void loadTaskDetail(selectedTaskId);
+    if (selection?.kind === 'task') {
+      void loadTaskDetail(selection.taskId);
     } else {
       setSelectedDetail(null);
     }
-  }, [selectedTaskId, loadTaskDetail]);
+  }, [selection, loadTaskDetail]);
 
-  // Auto-select first interesting Orca session when switching to Orca view
-  useEffect(() => {
-    if (viewMode !== 'orca') return;
-    if (selectedOrcaSessionId || selectedOrcaRepoId) return;
+  // All Orca sessions needing an answer/attention right now (for top zero-click Q&A strip)
+  const attentionSessions = useMemo(() => {
+    const list: Array<{ project: OrcaProjectSummary; agent: OrcaAgentSummary }> = [];
     for (const proj of orcaOverview.projects) {
       for (const wt of proj.worktrees) {
-        if (wt.agents.length > 0) {
-          setSelectedOrcaSessionId(wt.agents[0].orcaSessionId);
-          setSelectedOrcaRepoId(proj.repoId);
-          return;
+        for (const agent of wt.agents) {
+          if (agent.needsAttention && agent.canReply) {
+            list.push({ project: proj, agent });
+          }
         }
       }
     }
-    if (orcaOverview.projects.length > 0) {
-      setSelectedOrcaRepoId(orcaOverview.projects[0].repoId);
-    }
-  }, [viewMode, orcaOverview, selectedOrcaSessionId, selectedOrcaRepoId]);
+    return list;
+  }, [orcaOverview.projects]);
 
-  const memoCounts = useMemo(() => {
-    let active = 0;
-    let review = 0;
-    let done = 0;
-    for (const t of tasks) {
-      if (ACTIVE_TASK_STATUSES.has(t.status) || t.status === 'blocked') active++;
-      else if (t.status === 'needs_review' || t.status === 'failed') review++;
-      else if (t.status === 'done') done++;
-    }
-    return { all: tasks.length, active, review, done };
-  }, [tasks]);
+  // Build unified stream:
+  // 1) Unassigned/pending memos (fresh memos awaiting auto-triage or new projects not yet registered)
+  // 2) Unified project groups (Orca projects merged with ToDoDone tasks matched to each project!)
+  // 3) Plain personal memos (memo_only)
+  const { pendingMemos, projectGroups, plainMemos, summaryCounts } = useMemo(() => {
+    const q = search.trim().toLowerCase();
 
-  const filteredTasks = useMemo(() => {
-    const q = memoSearch.trim().toLowerCase();
-    return tasks.filter((t) => {
-      if (memoFilter === 'active' && !ACTIVE_TASK_STATUSES.has(t.status) && t.status !== 'blocked') {
+    const taskMatchesFilter = (t: Task): boolean => {
+      if (filter === 'active' && !ACTIVE_TASK_STATUSES.has(t.status) && t.status !== 'blocked') {
         return false;
       }
-      if (memoFilter === 'review' && t.status !== 'needs_review' && t.status !== 'failed') {
+      if (
+        filter === 'attention' &&
+        t.status !== 'blocked' &&
+        t.status !== 'needs_review' &&
+        t.status !== 'failed'
+      ) {
         return false;
       }
-      if (memoFilter === 'done' && t.status !== 'done') {
+      if (filter === 'done' && t.status !== 'done') {
         return false;
       }
       if (q) {
-        const hay = `${t.title} ${t.memo} ${t.projectSlug ?? ''}`.toLowerCase();
+        const hay = `${t.title} ${t.memo} ${t.projectSlug ?? ''} ${t.targetOrcaRepoName ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
-    });
-  }, [tasks, memoFilter, memoSearch]);
+    };
 
-  const filteredOrcaProjects = useMemo(() => {
-    const q = orcaSearch.trim().toLowerCase();
-    const out: Array<{
-      project: OrcaProjectSummary;
-      sessions: Array<{ worktree: OrcaWorktreeSummary; agent: OrcaAgentSummary }>;
-    }> = [];
+    const agentMatchesFilter = (proj: OrcaProjectSummary, a: OrcaAgentSummary): boolean => {
+      if (filter === 'active' && a.state !== 'working') return false;
+      if (filter === 'attention' && !a.needsAttention) return false;
+      if (filter === 'done' && a.state !== 'done') return false;
+      if (q) {
+        const hay = `${proj.name} ${proj.description ?? ''} ${a.title} ${a.agent} ${a.lastAssistantMessage ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    };
 
+    const groupMap = new Map<string, UnifiedProjectGroup>();
     for (const proj of orcaOverview.projects) {
-      const allSessions: Array<{ worktree: OrcaWorktreeSummary; agent: OrcaAgentSummary }> = [];
-      for (const wt of proj.worktrees) {
-        for (const agent of wt.agents) {
-          if (orcaFilter === 'attention' && !agent.needsAttention) continue;
-          if (orcaFilter === 'working' && agent.state !== 'working') continue;
-          if (q) {
-            const hay = `${proj.name} ${proj.path} ${wt.displayName} ${agent.title} ${agent.agent} ${agent.lastAssistantMessage ?? ''}`.toLowerCase();
-            if (!hay.includes(q)) continue;
-          }
-          allSessions.push({ worktree: wt, agent });
-        }
+      if (proj.name === '~' && proj.totalAgentCount === 0) continue;
+      const sessions = proj.worktrees
+        .flatMap((wt) => wt.agents.map((agent) => ({ worktree: wt, agent })))
+        .filter(({ agent }) => agentMatchesFilter(proj, agent));
+
+      groupMap.set(proj.repoId, {
+        repoId: proj.repoId,
+        name: proj.name,
+        description: proj.description,
+        orcaProject: proj,
+        tasks: [],
+        sessions,
+        activeCount: proj.activeAgentCount,
+        attentionCount: proj.attentionCount,
+        lastActivityAt: proj.lastActivityAt,
+      });
+    }
+
+    const pending: Task[] = [];
+    const plain: Task[] = [];
+
+    for (const task of tasks) {
+      if (!taskMatchesFilter(task)) continue;
+
+      if (task.status === 'memo_only' && !task.orcaRepoId) {
+        plain.push(task);
+        continue;
       }
 
-      const projMatchesQuery =
-        !q || `${proj.name} ${proj.path}`.toLowerCase().includes(q);
-
-      if (allSessions.length > 0 || (orcaFilter === 'all' && projMatchesQuery)) {
-        out.push({ project: proj, sessions: allSessions });
+      if (task.orcaRepoId && groupMap.has(task.orcaRepoId)) {
+        const grp = groupMap.get(task.orcaRepoId)!;
+        grp.tasks.push(task);
+        if (ACTIVE_TASK_STATUSES.has(task.status)) grp.activeCount++;
+        if (task.status === 'blocked' || task.status === 'needs_review') grp.attentionCount++;
+        grp.lastActivityAt = Math.max(grp.lastActivityAt, Date.parse(task.updatedAt) || 0);
+      } else {
+        pending.push(task);
       }
     }
-    return out;
-  }, [orcaOverview.projects, orcaFilter, orcaSearch]);
+
+    const groups = Array.from(groupMap.values()).filter((g) => {
+      if (g.tasks.length > 0 || g.sessions.length > 0) return true;
+      if (filter === 'all') {
+        if (!q) return true;
+        return `${g.name} ${g.description ?? ''}`.toLowerCase().includes(q);
+      }
+      return false;
+    });
+
+    groups.sort((a, b) => {
+      if (a.attentionCount !== b.attentionCount) return b.attentionCount - a.attentionCount;
+      if (a.activeCount !== b.activeCount) return b.activeCount - a.activeCount;
+      return b.lastActivityAt - a.lastActivityAt;
+    });
+
+    const activeTasksCount = tasks.filter(
+      (t) => ACTIVE_TASK_STATUSES.has(t.status) || t.status === 'blocked',
+    ).length;
+    const reviewTasksCount = tasks.filter(
+      (t) => t.status === 'blocked' || t.status === 'needs_review' || t.status === 'failed',
+    ).length;
+    const doneTasksCount = tasks.filter((t) => t.status === 'done').length;
+
+    return {
+      pendingMemos: pending,
+      projectGroups: groups,
+      plainMemos: plain,
+      summaryCounts: {
+        all: tasks.length + orcaOverview.projects.filter((p) => p.name !== '~').length,
+        active: activeTasksCount + orcaOverview.activeAgents,
+        attention: reviewTasksCount + orcaOverview.attentionCount,
+        done: doneTasksCount,
+      },
+    };
+  }, [tasks, orcaOverview, filter, search]);
 
   const selectedOrcaContext = useMemo(() => {
-    if (selectedOrcaSessionId) {
-      for (const proj of orcaOverview.projects) {
-        for (const wt of proj.worktrees) {
-          const found = wt.agents.find((a) => a.orcaSessionId === selectedOrcaSessionId);
-          if (found) return { project: proj, worktree: wt, session: found };
+    if (!selection || selection.kind === 'task') {
+      return { project: null, worktree: null, session: null };
+    }
+    const proj = orcaOverview.projects.find((p) => p.repoId === selection.repoId) ?? null;
+    if (selection.kind === 'orca_session') {
+      for (const p of orcaOverview.projects) {
+        for (const wt of p.worktrees) {
+          const found = wt.agents.find((a) => a.orcaSessionId === selection.sessionId);
+          if (found) return { project: p, worktree: wt, session: found };
         }
       }
     }
-    if (selectedOrcaRepoId) {
-      const proj = orcaOverview.projects.find((p) => p.repoId === selectedOrcaRepoId) ?? null;
-      return { project: proj, worktree: proj?.worktrees[0] ?? null, session: null };
-    }
-    return { project: null, worktree: null, session: null };
-  }, [orcaOverview.projects, selectedOrcaSessionId, selectedOrcaRepoId]);
+    return { project: proj, worktree: proj?.worktrees[0] ?? null, session: null };
+  }, [selection, orcaOverview.projects]);
 
   const handleCreate = async (input: CreateTaskInput) => {
     try {
       const res = await api.createTask(input);
-      setSelectedTaskId(res.task.id);
+      setSelection({ kind: 'task', taskId: res.task.id });
       setMobileShowDetail(true);
       showToast(
         res.task.detectAfter && settings.autoDetectEnabled
-          ? `メモを追加しました。約${settings.autoDetectDelaySeconds}秒後にローカルLLMが自動検知します。`
+          ? `メモを追加しました。${settings.autoDetectDelaySeconds}秒後に自動で振り分けて実行します。`
           : 'メモを追加しました。',
       );
     } catch (err) {
@@ -363,27 +440,49 @@ export function App() {
       setSettings(res.settings);
       showToast(
         next
-          ? 'ローカルLLMの自動検知をオンにしました。'
-          : 'ローカルLLMの自動検知を一時停止しました。',
+          ? '自動検知をオンにしました。メモを書くと自動で振り分けて進めます。'
+          : '自動検知を一時停止しました。',
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     }
   };
 
-  const handleReplyInbox = async (messageId: string) => {
-    const body = (inboxDrafts[messageId] ?? '').trim();
-    if (!body || sendingInboxId) return;
-    setSendingInboxId(messageId);
+  const handleQuickReplySession = async (agent: OrcaAgentSummary, overrideText?: string) => {
+    const key = `session:${agent.orcaSessionId}`;
+    const body = (overrideText ?? quickReplyDrafts[key] ?? '').trim();
+    if (!body || sendingReplyKey) return;
+    setSendingReplyKey(key);
     try {
-      await api.replyOrcaInbox(messageId, body);
-      setInboxDrafts((prev) => ({ ...prev, [messageId]: '' }));
-      showToast('質問への回答を送信しました。');
-      await refreshOrcaOverview();
+      await api.replyOrcaSession(agent.orcaSessionId, body, {
+        target: agent.replyTarget ?? `orca_session_id:${agent.orcaSessionId}`,
+        subject: 'ToDoDoneからの回答',
+        type: 'dispatch',
+      });
+      setQuickReplyDrafts((prev) => ({ ...prev, [key]: '' }));
+      showToast(`${agent.repo} へ回答を送信しました。`);
+      setTimeout(() => void refreshOrcaOverview(), 1000);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
-      setSendingInboxId(null);
+      setSendingReplyKey(null);
+    }
+  };
+
+  const handleQuickReplyInbox = async (messageId: string) => {
+    const key = `inbox:${messageId}`;
+    const body = (quickReplyDrafts[key] ?? '').trim();
+    if (!body || sendingReplyKey) return;
+    setSendingReplyKey(key);
+    try {
+      await api.replyOrcaInbox(messageId, body);
+      setQuickReplyDrafts((prev) => ({ ...prev, [key]: '' }));
+      showToast('質問への回答を送信しました。');
+      setTimeout(() => void refreshOrcaOverview(), 1000);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setSendingReplyKey(null);
     }
   };
 
@@ -394,6 +493,83 @@ export function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     }
+  };
+
+  const renderTaskRow = (task: Task, compact = false) => {
+    const selected = selection?.kind === 'task' && selection.taskId === task.id;
+    const meta = STATUS_META[task.status];
+    const countdownSec =
+      task.detectAfter &&
+      task.autoWatch &&
+      settings.autoDetectEnabled &&
+      !ACTIVE_TASK_STATUSES.has(task.status)
+        ? Math.max(0, Math.ceil((Date.parse(task.detectAfter) - nowMs) / 1000))
+        : null;
+
+    return (
+      <li key={task.id}>
+        <button
+          type="button"
+          onClick={() => {
+            setSelection({ kind: 'task', taskId: task.id });
+            setMobileShowDetail(true);
+          }}
+          className={`flex w-full items-start gap-2.5 text-left transition-colors ${
+            compact ? 'rounded-md px-2.5 py-2' : 'px-4 py-3'
+          } ${selected ? 'bg-[var(--bg-surface)] shadow-2xs' : 'hover:bg-[#ece8df]/70'}`}
+        >
+          <span className="mt-0.5 shrink-0">
+            {task.status === 'done' ? (
+              <CheckCircle2 className="h-4 w-4 text-[var(--done)]" strokeWidth={2} />
+            ) : (
+              <Circle
+                className={`h-4 w-4 ${meta.active ? 'animate-status-dot' : ''}`}
+                style={{ color: meta.dot }}
+                strokeWidth={2}
+              />
+            )}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <span
+                className={`truncate text-[13px] font-medium ${
+                  task.status === 'done' ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-primary)]'
+                }`}
+              >
+                {task.title}
+              </span>
+              <span className="shrink-0 text-[10.5px] text-[var(--ink-muted)]">
+                {formatRelativeTime(task.updatedAt)}
+              </span>
+            </div>
+
+            <p className="mt-0.5 line-clamp-1 text-[11.5px] text-[var(--ink-secondary)]">
+              {task.memo}
+            </p>
+
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+              <span
+                className="rounded px-1.5 py-0.2 font-medium"
+                style={{ backgroundColor: meta.bg, color: meta.fg }}
+              >
+                {meta.shortLabel}
+              </span>
+              {countdownSec !== null && (
+                <span className="tabular-nums font-medium text-[var(--working)]">
+                  あと{countdownSec}秒で自動振り分け
+                </span>
+              )}
+              {task.currentIteration > 0 && (
+                <span className="tabular-nums text-[var(--ink-muted)]">
+                  Iter {task.currentIteration}/{task.maxIterations}
+                </span>
+              )}
+            </div>
+          </div>
+        </button>
+      </li>
+    );
   };
 
   return (
@@ -411,12 +587,11 @@ export function App() {
           </div>
 
           <span className="hidden text-[12px] text-[var(--ink-muted)] md:inline">
-            書いて、仕様化して、Orcaで作ってテストまで
+            書くだけで自動振り分け・制作・テストまで
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Autopilot Auto-Detect Toggle */}
           <button
             type="button"
             onClick={() => void handleToggleAutoDetect()}
@@ -425,7 +600,7 @@ export function App() {
                 ? 'border-[#b9e1cc] bg-[var(--done-tint)] text-[var(--done)] hover:bg-[#dff2e7]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-muted)] hover:border-[var(--border-strong)]'
             }`}
-            title="メモ追加・追記をローカルLLMが自動で検知してOrcaへ指示する設定を切り替え"
+            title="メモ追加・追記をローカルLLMが自動で検知してOrcaへ振り分ける設定"
           >
             <Radio
               className={`h-3.5 w-3.5 ${settings.autoDetectEnabled ? 'animate-status-dot' : ''}`}
@@ -434,23 +609,6 @@ export function App() {
             <span>{settings.autoDetectEnabled ? '自動検知 ON' : '自動検知 OFF'}</span>
           </button>
 
-          {/* Quick jump pill when any Orca project has a pending question / waiting state */}
-          {orcaOverview.attentionCount > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('orca');
-                setOrcaFilter('attention');
-                setMobileShowDetail(false);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#f2d6a7] bg-[var(--warn-tint)] px-2.5 py-1 text-[12px] font-medium text-[var(--warn)] hover:bg-[#fceccd]"
-            >
-              <AlertCircle className="h-3.5 w-3.5" strokeWidth={2} />
-              <span className="tabular-nums">質問・確認 {orcaOverview.attentionCount}</span>
-            </button>
-          )}
-
-          {/* TUF01 Runner Status Pill */}
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -493,499 +651,437 @@ export function App() {
         </div>
       </header>
 
-      {/* Main 2-Pane Split */}
+      {/* Main Unified 2-Pane Workspace */}
       <div className="flex min-h-0 flex-1">
-        {/* Left Pane */}
+        {/* Left Pane: One Unified Memo + Auto-Grouped Projects Stream */}
         <aside
-          className={`flex w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] lg:w-[390px] xl:w-[420px] ${
+          className={`flex w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] lg:w-[400px] xl:w-[430px] ${
             mobileShowDetail ? 'hidden lg:flex' : 'flex'
           }`}
         >
-          {/* Mode Switcher: ToDo Memos vs Live Orca Projects */}
-          <div className="grid grid-cols-2 gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2">
-            <button
-              type="button"
-              onClick={() => setViewMode('memos')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] font-semibold transition-colors ${
-                viewMode === 'memos'
-                  ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
-              }`}
-            >
-              <ListTodo className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>ToDoメモ</span>
-              <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">{tasks.length}</span>
-            </button>
+          <QuickCapture
+            settings={settings}
+            agents={runner.installedAgents}
+            onCreate={handleCreate}
+          />
 
-            <button
-              type="button"
-              onClick={() => setViewMode('orca')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] font-semibold transition-colors ${
-                viewMode === 'orca'
-                  ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
-              }`}
-            >
-              <FolderGit2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Orcaプロジェクト</span>
-              {orcaOverview.attentionCount > 0 ? (
-                <span className="tabular-nums rounded-full bg-[var(--warn-tint)] px-1.5 py-0.2 text-[11px] font-semibold text-[var(--warn)]">
-                  {orcaOverview.attentionCount}
-                </span>
-              ) : (
-                <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">
-                  {orcaOverview.totalProjects}
-                </span>
-              )}
-            </button>
-          </div>
-
-          {viewMode === 'memos' ? (
-            <>
-              <QuickCapture
-                settings={settings}
-                agents={runner.installedAgents}
-                onCreate={handleCreate}
-              />
-
-              {/* Memo Filters & Search */}
-              <div className="space-y-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'all', label: 'すべて', count: memoCounts.all },
-                      { id: 'active', label: '進行中', count: memoCounts.active },
-                      { id: 'review', label: '要確認', count: memoCounts.review },
-                      { id: 'done', label: 'Done', count: memoCounts.done },
-                    ] as const
-                  ).map((f) => {
-                    const active = memoFilter === f.id;
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setMemoFilter(f.id)}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium transition-colors ${
-                          active
-                            ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs'
-                            : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
+          {/* Compact Filter & Search Bar */}
+          <div className="space-y-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'all', label: 'すべて', count: summaryCounts.all },
+                    { id: 'active', label: '進行中', count: summaryCounts.active },
+                    { id: 'attention', label: '要確認', count: summaryCounts.attention },
+                    { id: 'done', label: 'Done', count: summaryCounts.done },
+                  ] as const
+                ).map((f) => {
+                  const active = filter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFilter(f.id)}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      <span>{f.label}</span>
+                      <span
+                        className={`tabular-nums text-[11px] ${
+                          f.id === 'attention' && f.count > 0
+                            ? 'font-semibold text-[var(--warn)]'
+                            : 'text-[var(--ink-muted)]'
                         }`}
                       >
-                        <span>{f.label}</span>
-                        <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">{f.count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                  <input
-                    type="text"
-                    value={memoSearch}
-                    onChange={(e) => setMemoSearch(e.target.value)}
-                    placeholder="メモを検索…"
-                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pl-8 pr-3 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
-                  />
-                </div>
+                        {f.count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Memo List */}
-              <div className="flex-1 overflow-y-auto">
-                {filteredTasks.length === 0 ? (
-                  <div className="px-5 py-12 text-center">
-                    <p className="text-[13.5px] font-medium text-[var(--ink-secondary)]">
-                      {tasks.length === 0 ? 'まだメモがありません' : '条件に一致するメモがありません'}
-                    </p>
-                    <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-muted)]">
-                      {tasks.length === 0
-                        ? '上の欄に「作りたいもの」を思いついたまま書くと、ローカルLLMが仕様書を作り、リポジトリ作成からOrca実装・自動テストまで進めます。'
-                        : '検索キーワードやフィルターを変えてみてください。'}
-                    </p>
-                  </div>
-                ) : (
-                  <ul className="divide-y divide-[var(--border-subtle)]">
-                    {filteredTasks.map((task) => {
-                      const selected = task.id === selectedTaskId;
-                      const meta = STATUS_META[task.status];
-                      return (
-                        <li key={task.id}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedTaskId(task.id);
-                              setMobileShowDetail(true);
-                            }}
-                            className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors ${
-                              selected ? 'bg-[var(--bg-surface)]' : 'hover:bg-[#ece8df]/70'
-                            }`}
-                          >
-                            <span className="mt-0.5 shrink-0">
-                              {task.status === 'done' ? (
-                                <CheckCircle2 className="h-4 w-4 text-[var(--done)]" strokeWidth={2} />
-                              ) : (
-                                <Circle
-                                  className={`h-4 w-4 ${meta.active ? 'animate-status-dot' : ''}`}
-                                  style={{ color: meta.dot }}
-                                  strokeWidth={2}
-                                />
-                              )}
-                            </span>
+              <button
+                type="button"
+                onClick={() => void refreshOrcaOverview()}
+                disabled={refreshingOrca || !runner.connected}
+                className="rounded p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-45"
+                title="Orcaプロジェクトと状態を最新化"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshingOrca ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
 
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span
-                                  className={`truncate text-[13.5px] font-medium ${
-                                    task.status === 'done'
-                                      ? 'text-[var(--ink-secondary)]'
-                                      : 'text-[var(--ink-primary)]'
-                                  }`}
-                                >
-                                  {task.title}
-                                </span>
-                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">
-                                  {formatRelativeTime(task.updatedAt)}
-                                </span>
-                              </div>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="メモ・プロジェクトを検索…"
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pl-8 pr-3 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+          </div>
 
-                              <p className="mt-0.5 line-clamp-1 text-[12px] text-[var(--ink-secondary)]">
-                                {task.memo}
-                              </p>
-
-                              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                                <span
-                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.2 font-medium"
-                                  style={{ backgroundColor: meta.bg, color: meta.fg }}
-                                >
-                                  {meta.shortLabel}
-                                </span>
-                                {task.detectAfter &&
-                                  task.autoWatch &&
-                                  settings.autoDetectEnabled &&
-                                  !ACTIVE_TASK_STATUSES.has(task.status) && (
-                                    <span className="tabular-nums font-medium text-[var(--working)]">
-                                      自動検知 あと
-                                      {Math.max(0, Math.ceil((Date.parse(task.detectAfter) - nowMs) / 1000))}秒
-                                    </span>
-                                  )}
-                                <span className="font-mono-data text-[var(--ink-muted)]">
-                                  {task.agent}
-                                </span>
-                                {task.currentIteration > 0 && (
-                                  <span className="tabular-nums text-[var(--ink-muted)]">
-                                    Iter {task.currentIteration}/{task.maxIterations}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-            </>
-          ) : (
-            /* Live Orca Projects & Q&A List */
-            <>
-              <div className="space-y-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-                <div className="flex items-center justify-between gap-1">
-                  <div className="flex items-center gap-1">
-                    {(
-                      [
-                        { id: 'all', label: 'すべて', count: orcaOverview.totalProjects },
-                        { id: 'attention', label: '質問・確認', count: orcaOverview.attentionCount },
-                        { id: 'working', label: '稼働中', count: orcaOverview.activeAgents },
-                      ] as const
-                    ).map((f) => {
-                      const active = orcaFilter === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setOrcaFilter(f.id)}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] font-medium transition-colors ${
-                            active
-                              ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs'
-                              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
-                          }`}
-                        >
-                          <span>{f.label}</span>
-                          <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">{f.count}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void refreshOrcaOverview()}
-                    disabled={refreshingOrca || !runner.connected}
-                    className="rounded p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-45"
-                    title="Orcaプロジェクト一覧を最新化"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${refreshingOrca ? 'animate-spin' : ''}`} />
-                  </button>
+          <div className="flex-1 overflow-y-auto">
+            {/* Zero-Click Inline Q&A Strip (appears automatically whenever Orca asks a question) */}
+            {(attentionSessions.length > 0 || orcaOverview.inboxQuestions.length > 0) && (
+              <section className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--warn-tint)]/80 p-3">
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--warn)]">
+                  <AlertCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                  <span>Orcaからの質問・確認待ち（そのままEnterで回答）</span>
                 </div>
 
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                  <input
-                    type="text"
-                    value={orcaSearch}
-                    onChange={(e) => setOrcaSearch(e.target.value)}
-                    placeholder="プロジェクトや会話を検索…"
-                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pl-8 pr-3 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto">
-                {/* Pending Orca Orchestration Inbox Questions (if any) */}
-                {orcaOverview.inboxQuestions.length > 0 && (
-                  <div className="border-b border-[var(--border-subtle)] bg-[var(--warn-tint)]/70 p-3 space-y-2.5">
-                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--warn)]">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      <span>未回答のOrca質問メール ({orcaOverview.inboxQuestions.length})</span>
-                    </div>
-                    {orcaOverview.inboxQuestions.map((q) => (
-                      <div
-                        key={q.id}
-                        className="rounded-md border border-[#f2d6a7] bg-white p-2.5 text-[12px] space-y-2"
-                      >
-                        <div className="font-semibold text-[var(--ink-primary)]">{q.subject}</div>
-                        <p className="whitespace-pre-wrap text-[var(--ink-secondary)]">{q.body}</p>
-                        <div className="flex gap-1.5">
-                          <input
-                            type="text"
-                            value={inboxDrafts[q.id] ?? ''}
-                            onChange={(e) =>
-                              setInboxDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
+                {orcaOverview.inboxQuestions.map((q) => {
+                  const key = `inbox:${q.id}`;
+                  return (
+                    <div
+                      key={q.id}
+                      className="space-y-2 rounded-md border border-[#f2d6a7] bg-white p-2.5 text-[12px]"
+                    >
+                      <div className="font-semibold text-[var(--ink-primary)]">{q.subject}</div>
+                      <p className="line-clamp-3 whitespace-pre-wrap text-[var(--ink-secondary)]">
+                        {q.body}
+                      </p>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={quickReplyDrafts[key] ?? ''}
+                          onChange={(e) =>
+                            setQuickReplyDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void handleQuickReplyInbox(q.id);
                             }
-                            placeholder="回答を入力…"
-                            className="flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[12px]"
-                          />
-                          <button
-                            type="button"
-                            disabled={!(inboxDrafts[q.id] ?? '').trim() || sendingInboxId === q.id}
-                            onClick={() => void handleReplyInbox(q.id)}
-                            className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
-                          >
-                            {sendingInboxId === q.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <Send className="h-3 w-3" />
-                            )}
-                            回答
-                          </button>
-                        </div>
+                          }}
+                          placeholder="回答を書いてEnter…"
+                          className="flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[12px] focus:border-[var(--accent)] focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={!(quickReplyDrafts[key] ?? '').trim() || sendingReplyKey === key}
+                          onClick={() => void handleQuickReplyInbox(q.id)}
+                          className="inline-flex items-center rounded bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                        >
+                          {sendingReplyKey === key ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Send className="h-3 w-3" />
+                          )}
+                        </button>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  );
+                })}
 
-                {!runner.connected ? (
-                  <div className="px-5 py-12 text-center text-[13px] text-[var(--ink-secondary)]">
-                    TUF01 Runner がオフラインのため、Orcaプロジェクト一覧を取得できません。
-                  </div>
-                ) : filteredOrcaProjects.length === 0 ? (
-                  <div className="px-5 py-12 text-center">
-                    <p className="text-[13.5px] font-medium text-[var(--ink-secondary)]">
-                      該当するOrcaプロジェクトがありません
-                    </p>
-                    <p className="mt-1 text-[12px] text-[var(--ink-muted)]">
-                      フィルターを「すべて」に戻すか、右上の更新ボタンを押してみてください。
-                    </p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-[var(--border-subtle)]">
-                    {filteredOrcaProjects.map(({ project, sessions }) => (
-                      <div key={project.repoId} className="py-1.5">
+                {attentionSessions.map(({ project, agent }) => {
+                  const key = `session:${agent.orcaSessionId}`;
+                  return (
+                    <div
+                      key={agent.orcaSessionId}
+                      className="space-y-2 rounded-md border border-[#f2d6a7] bg-white p-2.5 text-[12px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
                           onClick={() => {
-                            setSelectedOrcaRepoId(project.repoId);
-                            setSelectedOrcaSessionId(sessions[0]?.agent.orcaSessionId ?? null);
+                            setSelection({
+                              kind: 'orca_session',
+                              sessionId: agent.orcaSessionId,
+                              repoId: project.repoId,
+                            });
                             setMobileShowDetail(true);
                           }}
-                          className={`flex w-full items-center justify-between gap-2 px-3.5 py-1.5 text-left transition-colors ${
-                            selectedOrcaRepoId === project.repoId && !selectedOrcaSessionId
-                              ? 'bg-[var(--bg-surface)]'
-                              : 'hover:bg-[#ece8df]/60'
-                          }`}
+                          className="flex min-w-0 items-center gap-1.5 text-left font-semibold text-[var(--ink-primary)] hover:underline"
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" strokeWidth={1.75} />
-                            <span className="truncate text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                              {project.name}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
-                            {project.attentionCount > 0 && (
-                              <span className="tabular-nums rounded-full bg-[var(--warn-tint)] px-1.5 py-0.2 font-semibold text-[var(--warn)]">
-                                質問 {project.attentionCount}
-                              </span>
-                            )}
-                            {project.activeAgentCount > 0 && (
-                              <span className="tabular-nums rounded-full bg-[var(--accent-tint)] px-1.5 py-0.2 font-semibold text-[var(--accent)]">
-                                稼働 {project.activeAgentCount}
-                              </span>
-                            )}
-                            <span className="tabular-nums text-[var(--ink-muted)]">
-                              {sessions.length}件
-                            </span>
-                          </div>
+                          <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
+                          <span className="truncate">{project.name}</span>
                         </button>
-
-                        {sessions.length > 0 && (
-                          <ul className="mt-0.5 space-y-0.5 px-2">
-                            {sessions.map(({ agent }) => {
-                              const selected = agent.orcaSessionId === selectedOrcaSessionId;
-                              const badge = orcaStateBadge(agent.state);
-                              return (
-                                <li key={agent.orcaSessionId}>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedOrcaRepoId(project.repoId);
-                                      setSelectedOrcaSessionId(agent.orcaSessionId);
-                                      setMobileShowDetail(true);
-                                    }}
-                                    className={`flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors ${
-                                      selected
-                                        ? 'bg-[var(--bg-surface)] shadow-2xs'
-                                        : 'hover:bg-[#ece8df]/70'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                                        badge.active ? 'animate-status-dot' : ''
-                                      }`}
-                                      style={{ backgroundColor: badge.dot }}
-                                    />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex items-baseline justify-between gap-2">
-                                        <span className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                                          {agent.title}
-                                        </span>
-                                        {agent.updatedAt > 0 && (
-                                          <span className="shrink-0 text-[10.5px] text-[var(--ink-muted)]">
-                                            {formatRelativeTime(new Date(agent.updatedAt).toISOString())}
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      {agent.lastAssistantMessage && (
-                                        <p className="mt-0.5 line-clamp-1 text-[11.5px] text-[var(--ink-secondary)]">
-                                          {agent.lastAssistantMessage}
-                                        </p>
-                                      )}
-
-                                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                                        <span
-                                          className="rounded px-1.5 py-0.2 font-medium"
-                                          style={{ backgroundColor: badge.bg, color: badge.fg }}
-                                        >
-                                          {badge.label}
-                                        </span>
-                                        <span className="font-mono-data text-[var(--ink-muted)]">
-                                          {agent.agent}
-                                        </span>
-                                        {agent.attentionReason && (
-                                          <span className="font-medium text-[var(--warn)]">
-                                            · {agent.attentionReason}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
+                        <span className="shrink-0 text-[11px] font-medium text-[var(--warn)]">
+                          {agent.attentionReason}
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                )}
+
+                      {agent.lastAssistantMessage && (
+                        <p className="line-clamp-3 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                          {agent.lastAssistantMessage}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap gap-1">
+                        {['はい、進めて', 'おすすめ案で'].map((quick) => (
+                          <button
+                            key={quick}
+                            type="button"
+                            disabled={sendingReplyKey === key}
+                            onClick={() => void handleQuickReplySession(agent, quick)}
+                            className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
+                          >
+                            {quick}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={quickReplyDrafts[key] ?? ''}
+                          onChange={(e) =>
+                            setQuickReplyDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void handleQuickReplySession(agent);
+                            }
+                          }}
+                          placeholder="回答を書いてEnter…"
+                          className="flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[12px] focus:border-[var(--accent)] focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={!(quickReplyDrafts[key] ?? '').trim() || sendingReplyKey === key}
+                          onClick={() => void handleQuickReplySession(agent)}
+                          className="inline-flex items-center rounded bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                        >
+                          {sendingReplyKey === key ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Send className="h-3 w-3" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+
+            {/* 1. Fresh / Pending Memos (awaiting auto-routing or brand new project creation) */}
+            {pendingMemos.length > 0 && (
+              <section className="border-b border-[var(--border-subtle)]">
+                <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                  メモ・自動振り分け中 ({pendingMemos.length})
+                </div>
+                <ul className="divide-y divide-[var(--border-subtle)]">
+                  {pendingMemos.map((task) => renderTaskRow(task, false))}
+                </ul>
+              </section>
+            )}
+
+            {/* 2. Unified Projects (Orca Projects + Auto-Routed ToDoDone Memos Together!) */}
+            {projectGroups.length > 0 && (
+              <section className="divide-y divide-[var(--border-subtle)]">
+                {projectGroups.map((group) => {
+                  const isProjSelected =
+                    selection?.kind === 'orca_project' && selection.repoId === group.repoId;
+                  return (
+                    <div key={group.repoId} className="py-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelection(
+                            group.sessions[0]
+                              ? {
+                                  kind: 'orca_session',
+                                  sessionId: group.sessions[0].agent.orcaSessionId,
+                                  repoId: group.repoId,
+                                }
+                              : group.tasks[0]
+                                ? { kind: 'task', taskId: group.tasks[0].id }
+                                : { kind: 'orca_project', repoId: group.repoId },
+                          );
+                          setMobileShowDetail(true);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 px-3.5 py-1.5 text-left transition-colors ${
+                          isProjSelected ? 'bg-[var(--bg-surface)]' : 'hover:bg-[#ece8df]/60'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <FolderGit2
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]"
+                              strokeWidth={1.75}
+                            />
+                            <span className="truncate text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                              {group.name}
+                            </span>
+                          </div>
+                          {group.description && (
+                            <p className="mt-0.5 truncate pl-5 text-[11px] text-[var(--ink-muted)]">
+                              {group.description}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+                          {group.attentionCount > 0 && (
+                            <span className="tabular-nums rounded-full bg-[var(--warn-tint)] px-1.5 py-0.2 font-semibold text-[var(--warn)]">
+                              要確認 {group.attentionCount}
+                            </span>
+                          )}
+                          {group.activeCount > 0 && (
+                            <span className="tabular-nums rounded-full bg-[var(--accent-tint)] px-1.5 py-0.2 font-semibold text-[var(--accent)]">
+                              稼働 {group.activeCount}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+
+                      {/* Tasks auto-routed to this project */}
+                      {group.tasks.length > 0 && (
+                        <ul className="mt-0.5 space-y-0.5 px-2">
+                          {group.tasks.map((task) => renderTaskRow(task, true))}
+                        </ul>
+                      )}
+
+                      {/* Live Orca sessions in this project */}
+                      {group.sessions.length > 0 && (
+                        <ul className="mt-0.5 space-y-0.5 px-2">
+                          {group.sessions.map(({ agent }) => {
+                            const selected =
+                              selection?.kind === 'orca_session' &&
+                              selection.sessionId === agent.orcaSessionId;
+                            const badge = orcaStateBadge(agent.state);
+                            return (
+                              <li key={agent.orcaSessionId}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelection({
+                                      kind: 'orca_session',
+                                      sessionId: agent.orcaSessionId,
+                                      repoId: group.repoId,
+                                    });
+                                    setMobileShowDetail(true);
+                                  }}
+                                  className={`flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors ${
+                                    selected
+                                      ? 'bg-[var(--bg-surface)] shadow-2xs'
+                                      : 'hover:bg-[#ece8df]/70'
+                                  }`}
+                                >
+                                  <MessageSquare
+                                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                                    style={{ color: badge.dot }}
+                                    strokeWidth={1.75}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                      <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                                        {agent.title}
+                                      </span>
+                                      {agent.updatedAt > 0 && (
+                                        <span className="shrink-0 text-[10.5px] text-[var(--ink-muted)]">
+                                          {formatRelativeTime(new Date(agent.updatedAt).toISOString())}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {agent.lastAssistantMessage && (
+                                      <p className="mt-0.5 line-clamp-1 text-[11.5px] text-[var(--ink-secondary)]">
+                                        {agent.lastAssistantMessage}
+                                      </p>
+                                    )}
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                                      <span
+                                        className="rounded px-1.5 py-0.2 font-medium"
+                                        style={{ backgroundColor: badge.bg, color: badge.fg }}
+                                      >
+                                        {badge.label}
+                                      </span>
+                                      <span className="font-mono-data text-[var(--ink-muted)]">
+                                        {agent.agent}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+
+            {/* 3. Ordinary Personal Memos */}
+            {plainMemos.length > 0 && (
+              <section className="border-t border-[var(--border-subtle)]">
+                <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                  通常メモ ({plainMemos.length})
+                </div>
+                <ul className="divide-y divide-[var(--border-subtle)]">
+                  {plainMemos.map((task) => renderTaskRow(task, false))}
+                </ul>
+              </section>
+            )}
+
+            {pendingMemos.length === 0 && projectGroups.length === 0 && plainMemos.length === 0 && (
+              <div className="px-5 py-12 text-center">
+                <p className="text-[13.5px] font-medium text-[var(--ink-secondary)]">
+                  表示する項目がありません
+                </p>
+                <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-muted)]">
+                  上の欄に思いついたことを書くだけで、既存プロジェクトに整合するものは自動でそこに追加され、新しいアイデアはリポジトリ作成から自動で進みます。
+                </p>
               </div>
-            </>
-          )}
+            )}
+          </div>
         </aside>
 
-        {/* Right Pane */}
-        <main
-          className={`min-w-0 flex-1 ${
-            mobileShowDetail ? 'block' : 'hidden lg:block'
-          }`}
-        >
-          {viewMode === 'memos' ? (
-            selectedDetail ? (
-              <TaskDetail
-                task={selectedDetail}
-                agents={runner.installedAgents}
-                runnerConnected={runner.connected}
-                autoDetectEnabled={settings.autoDetectEnabled}
-                nowMs={nowMs}
-                onBackMobile={() => setMobileShowDetail(false)}
-                onStart={(id, opts) =>
-                  withErrorToast(() => api.startTask(id, opts), '実行キューに追加しました。')
-                }
-                onGenerateSpec={(id) =>
-                  withErrorToast(async () => {
-                    await api.generateSpecOnly(id);
-                    await loadTaskDetail(id);
-                  }, '仕様書を作成しました。')
-                }
-                onSaveSpecMarkdown={(id, markdown) =>
-                  withErrorToast(async () => {
-                    await api.patchTask(id, { specMarkdown: markdown });
-                    await loadTaskDetail(id);
-                  }, '仕様書を保存しました。')
-                }
-                onSendFeedback={(id, fb) =>
-                  withErrorToast(
-                    () => api.sendFeedback(id, fb),
-                    '追加フィードバックを送信しました。',
-                  )
-                }
-                onCancel={(id) =>
-                  withErrorToast(() => api.cancelTask(id), '実行を停止しました。')
-                }
-                onMarkDone={(id) =>
-                  withErrorToast(() => api.markDone(id), 'Doneにしました。')
-                }
-                onDelete={(id) =>
-                  withErrorToast(() => api.deleteTask(id), 'メモを削除しました。')
-                }
-                onUpdateConfig={(id, patch) =>
-                  withErrorToast(() => api.patchTask(id, patch))
-                }
-                onToast={showToast}
-              />
-            ) : (
-              <div className="flex h-full items-center justify-center px-8">
-                <div className="max-w-md text-center">
-                  <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
-                    作りたいものをメモすると、Doneまで進みます
-                  </h2>
-                  <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--ink-secondary)]">
-                    左の入力欄にアイデアを1〜2行書くだけで、ローカルLLMが技術指定を含まない純粋な仕様書を作成し、TUF01上にフォルダとGitHubプライベートリポジトリを用意して、Orcaエージェントによる制作・自動テスト・仕様ベース評価のフィードバックループまで自動で回します。
-                  </p>
-                  {orcaOverview.totalProjects > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('orca')}
-                      className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-[13px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
-                    >
-                      <MessageSquare className="h-4 w-4 text-[var(--accent)]" strokeWidth={1.75} />
-                      Orcaで進行中のプロジェクト ({orcaOverview.totalProjects}) を開く
-                    </button>
-                  )}
-                </div>
-              </div>
-            )
+        {/* Right Pane: Automatically adapts to selected Memo Task or Orca Session */}
+        <main className={`min-w-0 flex-1 ${mobileShowDetail ? 'block' : 'hidden lg:block'}`}>
+          {selection?.kind === 'task' && selectedDetail ? (
+            <TaskDetail
+              task={selectedDetail}
+              agents={runner.installedAgents}
+              runnerConnected={runner.connected}
+              autoDetectEnabled={settings.autoDetectEnabled}
+              nowMs={nowMs}
+              onBackMobile={() => setMobileShowDetail(false)}
+              onStart={(id, opts) =>
+                withErrorToast(() => api.startTask(id, opts), '実行キューに追加しました。')
+              }
+              onGenerateSpec={(id) =>
+                withErrorToast(async () => {
+                  await api.generateSpecOnly(id);
+                  await loadTaskDetail(id);
+                }, '仕様書を作成しました。')
+              }
+              onSaveSpecMarkdown={(id, markdown) =>
+                withErrorToast(async () => {
+                  await api.patchTask(id, { specMarkdown: markdown });
+                  await loadTaskDetail(id);
+                }, '仕様書を保存しました。')
+              }
+              onSendFeedback={(id, fb) =>
+                withErrorToast(
+                  () => api.sendFeedback(id, fb),
+                  '追加フィードバックを送信しました。',
+                )
+              }
+              onCancel={(id) =>
+                withErrorToast(() => api.cancelTask(id), '実行を停止しました。')
+              }
+              onMarkDone={(id) =>
+                withErrorToast(() => api.markDone(id), 'Doneにしました。')
+              }
+              onDelete={(id) =>
+                withErrorToast(() => api.deleteTask(id), 'メモを削除しました。')
+              }
+              onUpdateConfig={(id, patch) =>
+                withErrorToast(() => api.patchTask(id, patch))
+              }
+              onToast={showToast}
+            />
           ) : selectedOrcaContext.session || selectedOrcaContext.project ? (
             <OrcaSessionPanel
               project={selectedOrcaContext.project}
@@ -995,7 +1091,13 @@ export function App() {
               defaultAgent={settings.defaultAgent}
               runnerConnected={runner.connected}
               onBackMobile={() => setMobileShowDetail(false)}
-              onSelectSession={(sid) => setSelectedOrcaSessionId(sid)}
+              onSelectSession={(sid) =>
+                setSelection({
+                  kind: 'orca_session',
+                  sessionId: sid,
+                  repoId: selectedOrcaContext.project?.repoId ?? '',
+                })
+              }
               onToast={showToast}
               onRefreshOverview={refreshOrcaOverview}
             />
@@ -1003,10 +1105,10 @@ export function App() {
             <div className="flex h-full items-center justify-center px-8">
               <div className="max-w-md text-center">
                 <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
-                  Orcaで進行中のプロジェクトを選択してください
+                  プロジェクトを選ばず、そのまま書くだけ
                 </h2>
                 <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--ink-secondary)]">
-                  左の一覧から進行中のチャットやプロジェクトを選ぶと、最新の会話履歴やエージェントからの質問を確認して、そのまま回答・追加指示を送れます。
+                  左の入力欄に思いついたことを書いて Enter を押すと、ローカルLLMが既存プロジェクトの概要・会話内容と照合し、整合するプロジェクトがあれば自動でそこへ追加して Orca へ仕様指示を出します。新しいアイデアなら新規フォルダとリポジトリ作成から自動テスト・フィードバックループまで進めます。
                 </p>
               </div>
             </div>

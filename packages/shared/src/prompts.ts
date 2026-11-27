@@ -452,27 +452,29 @@ export function buildSpecReviewUserPrompt(spec: SpecDocument, evidence: ReviewEv
  */
 export function buildTriageSystemPrompt(): string {
   return [
-    'あなたはToDoメモを自動で監視し、開発エージェント基盤（Orca）へ仕様ベースの指示を振り分ける企画マネージャーです。',
-    'ユーザーがメモ帳に追加した文章を読み、現在のOrcaプロジェクト一覧や質問待ちセッションを踏まえて、次の4つのいずれかを判断してください。',
+    'あなたはToDoメモを自動で監視し、開発エージェント基盤（Orca）へ仕様ベースの指示を自動振り分けする企画マネージャーです。',
+    'ユーザーはプロジェクト名を書かずに思いついた内容だけをメモに書きます。',
+    'メモの意味・話題と、現在のOrcaプロジェクト一覧（各プロジェクトの概要・SPEC/README・進行中の会話内容・質問内容）を照合し、最も自然なアクションを次の4つから判断してください。',
     '',
-    '1. "new_project": 新しいアプリ・ツール・Webサイト・スクリプト・自動化などを新しく作りたい内容。',
-    '2. "existing_project": すでにOrcaに登録されている既存プロジェクト（名前や内容が明確に一致）への機能追加・仕様変更・不具合改善の要望。',
-    '3. "reply_session": 現在Orca上で質問・確認待ちになっているセッションへの返答・判断内容。',
+    '1. "reply_session": 現在Orca上で質問・確認待ち（waiting / blocked / 質問あり）になっているセッションの話題に対する返答・判断・選択内容である場合。',
+    '2. "existing_project": プロジェクト名が明記されていなくても、メモの内容・対象ドメイン・機能・課題が既存Orcaプロジェクトのいずれかの概要や最近の会話内容と意味的に整合する場合（そのプロジェクトへの機能追加・改善・バグ修正・仕様変更として自動統合する）。',
+    '3. "new_project": 既存プロジェクトのどれとも意味的に整合しない、新しいアプリ・ツール・Webサイト・スクリプト・仕組みを作りたいメモ。',
     '4. "memo_only": 買い物・予定・雑記など、ソフトウェア制作やOrcaプロジェクト作業に明らかに関係しない日常メモ。',
     '',
     '【最重要ルール】',
+    '- 既存プロジェクトと内容が整合するなら、プロジェクト名が書かれていなくても積極的に "existing_project" を選び、その repoId を指定してください（重複プロジェクトをむやみに乱立させない）。',
+    '- ただし、明らかに別テーマの新しいツール・アプリであれば迷わず "new_project" を選んでください。',
     '- "specInstruction" には技術的な実装方法（言語・フレームワーク・ファイル名・コード変更案等）を**一切書かないでください**。',
     '- すべて「利用者がどう操作し、どんな振る舞い・体験になるべきか」という純粋な仕様・要望・回答の言葉だけで書いてください。',
-    '- 既存プロジェクトと明確に一致する名前や文脈がない作りたいもののメモは、迷わず "new_project" にしてください。',
     '- targetRepoId / targetSessionId は、提供された一覧に実際に存在するIDだけを正確に指定してください（該当なしなら null）。',
     '',
     '【出力フォーマット】',
     '必ず以下のキーのみを含む単一のJSONオブジェクトで出力してください（前置き・説明文不要）。',
     '{',
     '  "action": "new_project" | "existing_project" | "reply_session" | "memo_only",',
-    '  "reason": "この判定にした簡潔な理由（日本語1文）",',
+    '  "reason": "この判定にした簡潔な理由（どの既存プロジェクトとどう整合したか等、日本語1文）",',
     '  "targetRepoId": "existing_project のとき対象プロジェクトの repoId、それ以外は null",',
-    '  "targetSessionId": "reply_session または既存会話へ送る場合の orcaSessionId、それ以外は null",',
+    '  "targetSessionId": "reply_session または既存会話へ続ける場合の orcaSessionId、それ以外は null",',
     '  "specInstruction": "existing_project / reply_session のときにOrcaへ渡す、技術指定なしの仕様ベース指示または回答（new_project / memo_only の場合は空文字可）"',
     '}',
   ].join('\n');
@@ -488,11 +490,15 @@ export function buildTriageUserPrompt(
     if (proj.name === '~') continue;
     const sessions = proj.worktrees.flatMap((w) => w.agents).slice(0, 4);
     projectLines.push(`- プロジェクト: ${proj.name} (repoId: ${proj.repoId})`);
+    if (proj.description) {
+      projectLines.push(`  概要: ${proj.description}`);
+    }
     for (const s of sessions) {
-      const flag = s.needsAttention ? `[要確認: ${s.attentionReason}] ` : '';
-      const tail = s.lastAssistantMessage ? ` / 最新発言: ${s.lastAssistantMessage.slice(0, 120)}` : '';
+      const flag = s.needsAttention ? `[質問・確認待ち: ${s.attentionReason}] ` : '';
+      const promptHint = s.lastPrompt ? ` / 依頼: ${s.lastPrompt.slice(0, 100)}` : '';
+      const tail = s.lastAssistantMessage ? ` / 最新発言: ${s.lastAssistantMessage.slice(0, 180)}` : '';
       projectLines.push(
-        `    * セッション ${s.orcaSessionId} (${s.agent}, state=${s.state}) ${flag}タイトル: ${s.title.slice(0, 80)}${tail}`,
+        `    * セッション ${s.orcaSessionId} (${s.agent}, state=${s.state}) ${flag}話題: ${s.title.slice(0, 90)}${promptHint}${tail}`,
       );
     }
   }
@@ -502,10 +508,10 @@ export function buildTriageUserPrompt(
     title.trim() ? `タイトル: ${title.trim()}` : '',
     `内容:\n${memo.trim()}`,
     '',
-    '## 現在Orcaにあるプロジェクトとセッション一覧',
+    '## 現在Orcaにあるプロジェクトと概要・進行中セッション一覧',
     projectLines.length > 0 ? projectLines.join('\n') : '(登録済みプロジェクトなし)',
     '',
-    '上記のメモを自動検知したときのアクションをJSONで出力してください。',
+    'メモの内容が既存プロジェクトのどれかに意味的に整合するか、質問への回答か、新規プロジェクトかを判断し、JSONで出力してください。',
   ]
     .filter(Boolean)
     .join('\n');
