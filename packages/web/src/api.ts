@@ -3,6 +3,9 @@ import type {
   CreateTaskInput,
   LlmModelInfo,
   LlmTestResult,
+  OrcaOverview,
+  OrcaSendMessageResult,
+  OrcaSessionTranscript,
   RunnerStatus,
   Task,
   TaskDetail,
@@ -83,6 +86,44 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(settings),
     }),
+  getOrcaOverview: () => request<{ overview: OrcaOverview }>('/api/orca/overview'),
+  refreshOrcaOverview: () =>
+    request<{ overview: OrcaOverview }>('/api/orca/refresh', {
+      method: 'POST',
+      body: '{}',
+    }),
+  readOrcaSession: (sessionId: string, limit = 40) =>
+    request<{ transcript: OrcaSessionTranscript }>(
+      `/api/orca/sessions/${encodeURIComponent(sessionId)}?limit=${limit}`,
+    ),
+  replyOrcaSession: (
+    sessionId: string,
+    message: string,
+    opts?: { target?: string; subject?: string; type?: 'dispatch' | 'question' | 'status' },
+  ) =>
+    request<{ result: OrcaSendMessageResult }>(
+      `/api/orca/sessions/${encodeURIComponent(sessionId)}/reply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ message, ...(opts ?? {}) }),
+      },
+    ),
+  replyOrcaInbox: (messageId: string, message: string) =>
+    request<{ result: OrcaSendMessageResult }>(
+      `/api/orca/inbox/${encodeURIComponent(messageId)}/reply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      },
+    ),
+  launchOrcaSession: (worktreeId: string, agent: string, prompt: string) =>
+    request<{ launch: { surface: 'chat' | 'terminal'; handle: string; sessionId: string | null } }>(
+      '/api/orca/worktrees/launch',
+      {
+        method: 'POST',
+        body: JSON.stringify({ worktreeId, agent, prompt }),
+      },
+    ),
 };
 
 export function getUiWsUrl(): string {

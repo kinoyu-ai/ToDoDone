@@ -3,7 +3,10 @@ import type { IncomingMessage } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   ACTIVE_TASK_STATUSES,
+  EMPTY_ORCA_OVERVIEW,
   type AppSettings,
+  type OrcaOverview,
+  type RunnerRpcMethod,
   type RunnerStatus,
   type RunnerToServerMessage,
   type ServerToRunnerMessage,
@@ -36,6 +39,7 @@ export class RealtimeHub {
   private uiClients = new Set<WebSocket>();
   private runnerSocket: WebSocket | null = null;
   private runnerStatus: RunnerStatus = { ...INITIAL_RUNNER_STATUS };
+  private orcaOverview: OrcaOverview = { ...EMPTY_ORCA_OVERVIEW };
   private pendingRpcs = new Map<string, PendingRpc>();
   private uiWss: WebSocketServer;
   private runnerWss: WebSocketServer;
@@ -55,6 +59,7 @@ export class RealtimeHub {
         tasks: this.db.listTasks(),
         runner: this.getRunnerStatus(),
         settings: this.db.getSettings(),
+        orcaOverview: this.getOrcaOverview(),
       };
       this.sendJson(ws, snapshot);
 
@@ -148,6 +153,15 @@ export class RealtimeHub {
     return { ...this.runnerStatus };
   }
 
+  getOrcaOverview(): OrcaOverview {
+    return this.orcaOverview;
+  }
+
+  setOrcaOverview(overview: OrcaOverview): void {
+    this.orcaOverview = overview;
+    this.broadcastUi({ type: 'orca_overview', overview });
+  }
+
   isRunnerConnected(): boolean {
     return this.runnerSocket !== null && this.runnerSocket.readyState === WebSocket.OPEN;
   }
@@ -200,7 +214,7 @@ export class RealtimeHub {
   }
 
   callRunnerRpc<T>(
-    method: 'llm_models' | 'llm_test' | 'llm_generate_spec' | 'orca_refresh',
+    method: RunnerRpcMethod,
     payload: unknown,
     timeoutMs = 120_000,
   ): Promise<T> {
@@ -304,6 +318,9 @@ export class RealtimeHub {
           lastHeartbeatAt: new Date().toISOString(),
         };
         this.broadcastUi({ type: 'runner_status', runner: this.getRunnerStatus() });
+        if (msg.orcaOverview) {
+          this.setOrcaOverview(msg.orcaOverview);
+        }
         this.tryDispatchNext();
         break;
       }
@@ -318,9 +335,16 @@ export class RealtimeHub {
           lastHeartbeatAt: new Date().toISOString(),
         };
         this.broadcastUi({ type: 'runner_status', runner: this.getRunnerStatus() });
+        if (msg.orcaOverview) {
+          this.setOrcaOverview(msg.orcaOverview);
+        }
         if (!msg.activeTaskId) {
           this.tryDispatchNext();
         }
+        break;
+      }
+      case 'orca_overview': {
+        this.setOrcaOverview(msg.overview);
         break;
       }
       case 'task_patch': {

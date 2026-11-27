@@ -6,12 +6,22 @@ import WebSocket from 'ws';
 import type {
   AppSettings,
   InstalledAgentInfo,
+  OrcaOverview,
+  RunnerRpcMethod,
   RunnerToServerMessage,
   ServerToRunnerMessage,
 } from '@tododone/shared';
 import { checkGhReady } from './git.js';
 import { generateSpecWithLocalLlm, listLlmModels, testLlmFromRunner } from './llm.js';
-import { checkOrcaReady, listInstalledOrcaAgents } from './orca.js';
+import {
+  checkOrcaReady,
+  getOrcaOverview,
+  launchOrcaAgent,
+  listInstalledOrcaAgents,
+  readOrcaSessionTranscript,
+  replyToOrcaInboxMessage,
+  sendMessageToOrcaSession,
+} from './orca.js';
 import { executeTaskPipeline } from './pipeline.js';
 
 interface RunnerConfig {
@@ -56,6 +66,7 @@ class ToDoDoneRunner {
   private orcaReady = false;
   private ghReady = false;
   private installedAgents: InstalledAgentInfo[] = [];
+  private latestOverview: OrcaOverview | undefined = undefined;
   private stopped = false;
 
   constructor(private config: RunnerConfig) {}
@@ -80,6 +91,7 @@ class ToDoDoneRunner {
     orcaReady: boolean;
     ghReady: boolean;
     installedAgents: InstalledAgentInfo[];
+    orcaOverview?: OrcaOverview;
   }> {
     const [orcaReady, ghReady, installedAgents] = await Promise.all([
       checkOrcaReady().catch(() => false),
@@ -89,7 +101,22 @@ class ToDoDoneRunner {
     this.orcaReady = orcaReady;
     this.ghReady = ghReady;
     this.installedAgents = installedAgents;
-    return { orcaReady, ghReady, installedAgents };
+    if (orcaReady) {
+      this.latestOverview = await getOrcaOverview().catch(() => this.latestOverview);
+    }
+    return { orcaReady, ghReady, installedAgents, orcaOverview: this.latestOverview };
+  }
+
+  private async pushOverview(): Promise<OrcaOverview | undefined> {
+    if (!this.orcaReady) return this.latestOverview;
+    try {
+      const overview = await getOrcaOverview();
+      this.latestOverview = overview;
+      this.send({ type: 'orca_overview', overview });
+      return overview;
+    } catch {
+      return this.latestOverview;
+    }
   }
 
   private send(msg: RunnerToServerMessage): void {
@@ -122,6 +149,7 @@ class ToDoDoneRunner {
         ghReady: this.ghReady,
         installedAgents: this.installedAgents,
         activeTaskId: this.activeTaskId,
+        orcaOverview: this.latestOverview,
       });
 
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
@@ -129,14 +157,18 @@ class ToDoDoneRunner {
         if (!this.activeTaskId) {
           this.orcaReady = await checkOrcaReady().catch(() => false);
         }
+        if (this.orcaReady) {
+          this.latestOverview = await getOrcaOverview().catch(() => this.latestOverview);
+        }
         this.send({
           type: 'heartbeat',
           orcaReady: this.orcaReady,
           ghReady: this.ghReady,
           installedAgents: this.installedAgents,
           activeTaskId: this.activeTaskId,
+          orcaOverview: this.latestOverview,
         });
-      }, 15_000);
+      }, 10_000);
     });
 
     ws.on('message', (data) => {
@@ -234,7 +266,7 @@ class ToDoDoneRunner {
 
   private async handleRpc(
     requestId: string,
-    method: 'llm_models' | 'llm_test' | 'llm_generate_spec' | 'orca_refresh',
+    method: RunnerRpcMethod,
     payload: unknown,
   ): Promise<void> {
     try {
@@ -267,7 +299,46 @@ class ToDoDoneRunner {
             ghReady: this.ghReady,
             installedAgents: this.installedAgents,
             activeTaskId: this.activeTaskId,
+            orcaOverview: this.latestOverview,
           });
+          break;
+        }
+        case 'orca_overview': {
+          result = await getOrcaOverview();
+          this.latestOverview = result as OrcaOverview;
+          this.send({ type: 'orca_overview', overview: this.latestOverview });
+          break;
+        }
+        case 'orca_read_session': {
+          const { sessionId, limit } = payload as { sessionId: string; limit?: number };
+          result = await readOrcaSessionTranscript(sessionId, limit ?? 40);
+          break;
+        }
+        case 'orca_send_message': {
+          const { target, body, subject, type } = payload as {
+            target: string;
+            body: string;
+            subject?: string;
+            type?: 'dispatch' | 'question' | 'status';
+          };
+          result = await sendMessageToOrcaSession({ target, body, subject, type });
+          setTimeout(() => void this.pushOverview(), 1200);
+          break;
+        }
+        case 'orca_reply_inbox': {
+          const { messageId, body } = payload as { messageId: string; body: string };
+          result = await replyToOrcaInboxMessage({ messageId, body });
+          setTimeout(() => void this.pushOverview(), 1200);
+          break;
+        }
+        case 'orca_launch_session': {
+          const { worktreeId, agent, prompt } = payload as {
+            worktreeId: string;
+            agent: string;
+            prompt: string;
+          };
+          result = await launchOrcaAgent({ worktreeId, agent, prompt });
+          setTimeout(() => void this.pushOverview(), 1500);
           break;
         }
       }

@@ -13,6 +13,7 @@ import {
   FolderOpen,
   History,
   Loader2,
+  MessageSquare,
   Play,
   RefreshCw,
   Send,
@@ -28,6 +29,7 @@ import {
   type TaskIteration,
 } from '@tododone/shared';
 import { PIPELINE_STEPS, STATUS_META, formatRelativeTime, formatTimeShort } from '../statusMeta';
+import { OrcaSessionPanel } from './OrcaSessionPanel';
 
 interface TaskDetailProps {
   task: TaskDetailType;
@@ -42,9 +44,10 @@ interface TaskDetailProps {
   onMarkDone: (taskId: string) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
   onUpdateConfig: (taskId: string, patch: { agent?: string; maxIterations?: number }) => Promise<void>;
+  onToast: (text: string, kind?: 'info' | 'error') => void;
 }
 
-type DetailTab = 'spec' | 'iterations' | 'logs';
+type DetailTab = 'spec' | 'iterations' | 'chat' | 'logs';
 
 export function TaskDetail({
   task,
@@ -59,6 +62,7 @@ export function TaskDetail({
   onMarkDone,
   onDelete,
   onUpdateConfig,
+  onToast,
 }: TaskDetailProps) {
   const [tab, setTab] = useState<DetailTab>('spec');
   const [copiedPath, setCopiedPath] = useState(false);
@@ -363,11 +367,22 @@ export function TaskDetail({
         )}
 
         {task.status === 'blocked' && (
-          <div className="mt-3 flex items-center gap-2 rounded-md border border-[#f2d6a7] bg-[var(--warn-tint)] px-3 py-2 text-[12.5px] text-[var(--warn)]">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>
-              Orcaエージェントがユーザー確認待ち（blocked）になっています。TUF01のOrca画面で応答すると自動でテスト工程へ続行します。
-            </span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#f2d6a7] bg-[var(--warn-tint)] px-3 py-2 text-[12.5px] text-[var(--warn)]">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                Orcaエージェントが質問・確認待ち（blocked）になっています。下の「Orca会話」タブから確認・回答できます。
+              </span>
+            </div>
+            {task.orcaSessionId && (
+              <button
+                type="button"
+                onClick={() => setTab('chat')}
+                className="rounded bg-white px-2.5 py-1 text-[12px] font-semibold text-[var(--warn)] shadow-2xs hover:bg-[#fffaf0]"
+              >
+                会話を開いて回答
+              </button>
+            )}
           </div>
         )}
 
@@ -384,6 +399,9 @@ export function TaskDetail({
             [
               { id: 'spec', label: '仕様書', icon: FileText, count: task.specJson?.acceptanceCriteria.length },
               { id: 'iterations', label: 'テスト & フィードバック', icon: History, count: task.iterations.length },
+              ...(task.orcaSessionId
+                ? [{ id: 'chat' as const, label: 'Orca会話・質問回答', icon: MessageSquare, count: undefined }]
+                : []),
               { id: 'logs', label: '実行ログ', icon: Terminal, count: task.events.length },
             ] as const
           ).map((item) => {
@@ -799,6 +817,19 @@ export function TaskDetail({
                   })
               )}
             </section>
+          )}
+
+          {tab === 'chat' && task.orcaSessionId && (
+            <div className="min-h-[480px]">
+              <OrcaSessionPanel
+                sessionId={task.orcaSessionId}
+                agents={agents}
+                defaultAgent={task.agent}
+                runnerConnected={runnerConnected}
+                embedded
+                onToast={onToast}
+              />
+            </div>
           )}
 
           {tab === 'logs' && (

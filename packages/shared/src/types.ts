@@ -208,22 +208,147 @@ export interface LlmTestResult {
   error?: string;
 }
 
+// --- Live Orca Projects & Interactive Q&A ---
+
+export type OrcaAgentState = 'working' | 'waiting' | 'blocked' | 'done' | string;
+
+export interface OrcaAgentSummary {
+  orcaSessionId: string;
+  kind: 'chat' | 'terminal';
+  agent: string;
+  state: OrcaAgentState;
+  worktreeId: string;
+  repoId: string;
+  repo: string;
+  workspace: string;
+  title: string;
+  lastPrompt: string | null;
+  lastAssistantMessage: string | null;
+  replyTarget: string | null; // orca_session_id:<id> or term_<id>
+  canReply: boolean;
+  needsAttention: boolean;
+  attentionReason: string | null;
+  unread: boolean;
+  updatedAt: number;
+}
+
+export interface OrcaWorktreeSummary {
+  worktreeId: string;
+  repoId: string;
+  repo: string;
+  path: string;
+  branch: string | null;
+  displayName: string;
+  workspaceStatus: string;
+  comment: string;
+  isMainWorktree: boolean;
+  isActive: boolean;
+  unread: boolean;
+  lastActivityAt: number;
+  agents: OrcaAgentSummary[];
+}
+
+export interface OrcaProjectSummary {
+  repoId: string;
+  name: string;
+  path: string;
+  kind: 'git' | 'folder';
+  remoteUrl: string | null;
+  worktrees: OrcaWorktreeSummary[];
+  activeAgentCount: number;
+  attentionCount: number;
+  totalAgentCount: number;
+  lastActivityAt: number;
+}
+
+export interface OrcaInboxQuestion {
+  id: string;
+  type: string;
+  subject: string;
+  body: string;
+  from: string | null;
+  to: string | null;
+  createdAt: string;
+}
+
+export interface OrcaOverview {
+  projects: OrcaProjectSummary[];
+  inboxQuestions: OrcaInboxQuestion[];
+  totalProjects: number;
+  activeAgents: number;
+  attentionCount: number;
+  updatedAt: string | null;
+}
+
+export interface OrcaTranscriptEntry {
+  index: number;
+  kind: 'message' | 'tool' | 'other';
+  role?: 'user' | 'assistant' | 'system' | string;
+  text?: string;
+  toolName?: string;
+  toolState?: string;
+}
+
+export interface OrcaSessionTranscript {
+  orcaSessionId: string;
+  kind: 'chat' | 'terminal';
+  agent: string;
+  state: OrcaAgentState;
+  worktreeId: string | null;
+  repo: string | null;
+  workspace: string | null;
+  title: string | null;
+  replyTarget: string | null;
+  canReply: boolean;
+  entries: OrcaTranscriptEntry[];
+  limited: boolean;
+  updatedAt: number | null;
+}
+
+export interface OrcaSendMessageResult {
+  ok: boolean;
+  messageId?: string | null;
+  warnings: string[];
+  detail?: string;
+}
+
+export const EMPTY_ORCA_OVERVIEW: OrcaOverview = {
+  projects: [],
+  inboxQuestions: [],
+  totalProjects: 0,
+  activeAgents: 0,
+  attentionCount: 0,
+  updatedAt: null,
+};
+
 // --- WebSocket Protocol ---
 
 export type UiWsMessage =
-  | { type: 'snapshot'; tasks: Task[]; runner: RunnerStatus; settings: AppSettings }
+  | { type: 'snapshot'; tasks: Task[]; runner: RunnerStatus; settings: AppSettings; orcaOverview: OrcaOverview }
   | { type: 'task_updated'; task: Task }
   | { type: 'task_deleted'; taskId: string }
   | { type: 'iteration_updated'; iteration: TaskIteration }
   | { type: 'task_event'; event: TaskEvent }
   | { type: 'runner_status'; runner: RunnerStatus }
+  | { type: 'orca_overview'; overview: OrcaOverview }
   | { type: 'settings_updated'; settings: AppSettings };
+
+export type RunnerRpcMethod =
+  | 'llm_models'
+  | 'llm_test'
+  | 'llm_generate_spec'
+  | 'orca_refresh'
+  | 'orca_overview'
+  | 'orca_read_session'
+  | 'orca_send_message'
+  | 'orca_reply_inbox'
+  | 'orca_launch_session';
 
 export type ServerToRunnerMessage =
   | { type: 'welcome'; serverTime: string }
   | { type: 'run_task'; task: Task; settings: AppSettings; mode: 'full' | 'spec_only' | 'continue_feedback'; userFeedback?: string }
   | { type: 'cancel_task'; taskId: string }
-  | { type: 'rpc_request'; requestId: string; method: 'llm_models' | 'llm_test' | 'llm_generate_spec' | 'orca_refresh'; payload: unknown };
+  | { type: 'rpc_request'; requestId: string; method: RunnerRpcMethod; payload: unknown };
 
 export type RunnerToServerMessage =
   | {
@@ -235,6 +360,7 @@ export type RunnerToServerMessage =
       ghReady: boolean;
       installedAgents: InstalledAgentInfo[];
       activeTaskId: string | null;
+      orcaOverview?: OrcaOverview;
     }
   | {
       type: 'heartbeat';
@@ -242,6 +368,11 @@ export type RunnerToServerMessage =
       ghReady: boolean;
       installedAgents: InstalledAgentInfo[];
       activeTaskId: string | null;
+      orcaOverview?: OrcaOverview;
+    }
+  | {
+      type: 'orca_overview';
+      overview: OrcaOverview;
     }
   | {
       type: 'task_patch';

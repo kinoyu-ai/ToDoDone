@@ -1,5 +1,18 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import type { InstalledAgentInfo } from '@tododone/shared';
+import type {
+  InstalledAgentInfo,
+  OrcaAgentSummary,
+  OrcaInboxQuestion,
+  OrcaOverview,
+  OrcaProjectSummary,
+  OrcaSendMessageResult,
+  OrcaSessionTranscript,
+  OrcaTranscriptEntry,
+  OrcaWorktreeSummary,
+} from '@tododone/shared';
 import { runProcess } from './exec.js';
 
 const ORCA_BIN = process.env.ORCA_BIN || (process.platform === 'win32' ? 'orca.exe' : 'orca');
@@ -283,6 +296,10 @@ interface OrcaAgentRow {
   agent: string;
   state: 'working' | 'blocked' | 'waiting' | 'done' | string;
   worktreeId: string;
+  workspace?: string;
+  repo?: string;
+  title?: string;
+  paneKey?: string;
   lastAssistantMessage?: string | null;
   updatedAt?: number;
 }
@@ -499,5 +516,547 @@ export async function probeUrlWithOrcaBrowser(
     await runOrcaJson(['tab', 'close', '--page', pageId], 8_000).catch(() => {
       // ignore close failures
     });
+  }
+}
+
+// ------------------------------------------------------------------
+// Live Orca Projects, Sessions, Transcript & Interactive Q&A Reply
+// ------------------------------------------------------------------
+
+interface RawOrcaRepo {
+  id: string;
+  path: string;
+  displayName?: string;
+  kind?: 'git' | 'folder';
+  gitRemoteIdentity?: { remoteUrl?: string | null };
+}
+
+interface RawWorktreePsAgent {
+  paneKey?: string | null;
+  address?: string | null;
+  orcaSessionId?: string | null;
+  state?: string;
+  agentType?: string;
+  prompt?: string | null;
+  taskTitle?: string | null;
+  displayName?: string | null;
+  conversationName?: string | null;
+  lastAssistantMessage?: string | null;
+  updatedAt?: number;
+  activity?: {
+    status?: string;
+    unread?: boolean;
+    title?: string | null;
+    sortAt?: number;
+  };
+}
+
+interface RawWorktreePsRow {
+  worktreeId: string;
+  repoId: string;
+  repo: string;
+  path: string;
+  branch?: string | null;
+  displayName?: string;
+  workspaceStatus?: string;
+  comment?: string;
+  isMainWorktree?: boolean;
+  isActive?: boolean;
+  isArchived?: boolean;
+  unread?: boolean;
+  lastActivityAt?: number;
+  agents?: RawWorktreePsAgent[];
+}
+
+interface RawTerminalRow {
+  handle?: string;
+  id?: string;
+  tabId?: string;
+  leafId?: string;
+  worktreeId?: string;
+}
+
+interface RawInboxMessage {
+  id?: string;
+  messageId?: string;
+  type?: string;
+  subject?: string;
+  body?: string;
+  from?: string | null;
+  to?: string | null;
+  createdAt?: string;
+  repliedAt?: string | null;
+}
+
+function looksLikeQuestion(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const tail = text.trim().slice(-240);
+  return /[？?]\s*$|でしょうか|いかがでしょう|教えてください|どちら(?:に|が)|選んで|確認してください|よろしいですか/.test(
+    tail,
+  );
+}
+
+function normalizeBranch(branch: string | null | undefined): string | null {
+  if (!branch) return null;
+  return branch.replace(/^refs\/heads\//, '');
+}
+
+function buildTerminalHandleMap(terminals: RawTerminalRow[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const t of terminals) {
+    const handle = t.handle ?? t.id;
+    if (handle && t.tabId && t.leafId) {
+      map.set(`${t.tabId}:${t.leafId}`, handle);
+    }
+  }
+  return map;
+}
+
+export async function getOrcaOverview(): Promise<OrcaOverview> {
+  const [repoRes, psRes, agentListRes, termRes, inboxRes] = await Promise.all([
+    runOrcaJson<{ repos?: RawOrcaRepo[] }>(['repo', 'list'], 15_000),
+    runOrcaJson<{ worktrees?: RawWorktreePsRow[] }>(['worktree', 'ps', '--limit', '100'], 15_000),
+    runOrcaJson<{ agents?: OrcaAgentRow[] }>(['agent', 'list'], 15_000),
+    runOrcaJson<{ terminals?: RawTerminalRow[] }>(['terminal', 'list'], 12_000),
+    runOrcaJson<{ messages?: RawInboxMessage[] }>(['orchestration', 'inbox', '--limit', '50'], 12_000),
+  ]);
+
+  const repos = repoRes.result?.repos ?? [];
+  const rawWorktrees = (psRes.result?.worktrees ?? []).filter((w) => !w.isArchived);
+  const rawAgentsList = agentListRes.result?.agents ?? [];
+  const termHandleByPane = buildTerminalHandleMap(termRes.result?.terminals ?? []);
+
+  // Build quick lookup from `agent list` by orcaSessionId
+  const agentListById = new Map<string, OrcaAgentRow>();
+  for (const row of rawAgentsList) {
+    if (row.orcaSessionId) {
+      agentListById.set(row.orcaSessionId, row);
+    }
+  }
+
+  const projectsById = new Map<string, OrcaProjectSummary>();
+  for (const r of repos) {
+    projectsById.set(r.id, {
+      repoId: r.id,
+      name: r.displayName || path.basename(r.path) || r.path,
+      path: r.path,
+      kind: r.kind === 'folder' ? 'folder' : 'git',
+      remoteUrl: r.gitRemoteIdentity?.remoteUrl ?? null,
+      worktrees: [],
+      activeAgentCount: 0,
+      attentionCount: 0,
+      totalAgentCount: 0,
+      lastActivityAt: 0,
+    });
+  }
+
+  const seenSessionIds = new Set<string>();
+
+  const makeAgentSummary = (params: {
+    orcaSessionId: string;
+    kind: 'chat' | 'terminal';
+    agent: string;
+    state: string;
+    worktreeId: string;
+    repoId: string;
+    repo: string;
+    workspace: string;
+    title: string;
+    lastPrompt: string | null;
+    lastAssistantMessage: string | null;
+    paneKey?: string | null;
+    address?: string | null;
+    unread: boolean;
+    updatedAt: number;
+  }): OrcaAgentSummary => {
+    let replyTarget: string | null = null;
+    if (params.kind === 'chat') {
+      replyTarget =
+        params.address && params.address.startsWith('orca_session_id:')
+          ? params.address
+          : `orca_session_id:${params.orcaSessionId}`;
+    } else if (params.paneKey && termHandleByPane.has(params.paneKey)) {
+      replyTarget = termHandleByPane.get(params.paneKey)!;
+    } else if (params.address && params.address.startsWith('term_')) {
+      replyTarget = params.address;
+    }
+
+    let needsAttention = false;
+    let attentionReason: string | null = null;
+    if (params.state === 'blocked') {
+      needsAttention = true;
+      attentionReason = '確認・入力待ち (blocked)';
+    } else if (params.state === 'waiting') {
+      needsAttention = true;
+      attentionReason = '回答待ち (waiting)';
+    } else if (params.unread) {
+      needsAttention = true;
+      attentionReason = '未読メッセージ';
+    } else if (params.state === 'done' && looksLikeQuestion(params.lastAssistantMessage)) {
+      needsAttention = true;
+      attentionReason = '質問・確認事項あり';
+    }
+
+    return {
+      orcaSessionId: params.orcaSessionId,
+      kind: params.kind,
+      agent: params.agent,
+      state: params.state,
+      worktreeId: params.worktreeId,
+      repoId: params.repoId,
+      repo: params.repo,
+      workspace: params.workspace,
+      title: params.title,
+      lastPrompt: params.lastPrompt,
+      lastAssistantMessage: params.lastAssistantMessage,
+      replyTarget,
+      canReply: Boolean(replyTarget),
+      needsAttention,
+      attentionReason,
+      unread: params.unread,
+      updatedAt: params.updatedAt,
+    };
+  };
+
+  for (const wt of rawWorktrees) {
+    let proj = projectsById.get(wt.repoId);
+    if (!proj) {
+      proj = {
+        repoId: wt.repoId,
+        name: wt.repo || path.basename(wt.path),
+        path: wt.path,
+        kind: 'git',
+        remoteUrl: null,
+        worktrees: [],
+        activeAgentCount: 0,
+        attentionCount: 0,
+        totalAgentCount: 0,
+        lastActivityAt: 0,
+      };
+      projectsById.set(wt.repoId, proj);
+    }
+
+    const agents: OrcaAgentSummary[] = [];
+    for (const a of wt.agents ?? []) {
+      const sid = a.orcaSessionId;
+      if (!sid) continue;
+      seenSessionIds.add(sid);
+      const fromList = agentListById.get(sid);
+      const kind: 'chat' | 'terminal' =
+        fromList?.kind === 'terminal' || (a.address && a.address.startsWith('term_'))
+          ? 'terminal'
+          : 'chat';
+      const title =
+        a.displayName ||
+        a.taskTitle ||
+        a.conversationName ||
+        a.activity?.title ||
+        fromList?.lastAssistantMessage?.slice(0, 60) ||
+        a.prompt?.slice(0, 60) ||
+        `${a.agentType || 'agent'} セッション`;
+
+      const summary = makeAgentSummary({
+        orcaSessionId: sid,
+        kind,
+        agent: a.agentType || fromList?.agent || 'agent',
+        state: a.state || fromList?.state || 'done',
+        worktreeId: wt.worktreeId,
+        repoId: wt.repoId,
+        repo: proj.name,
+        workspace: wt.displayName || normalizeBranch(wt.branch) || 'main',
+        title,
+        lastPrompt: a.prompt ?? null,
+        lastAssistantMessage: a.lastAssistantMessage ?? fromList?.lastAssistantMessage ?? null,
+        paneKey: a.paneKey ?? null,
+        address: a.address ?? null,
+        unread: Boolean(a.activity?.unread || wt.unread),
+        updatedAt: a.updatedAt ?? a.activity?.sortAt ?? fromList?.updatedAt ?? wt.lastActivityAt ?? 0,
+      });
+      agents.push(summary);
+    }
+
+    // Add any agent from `agent list` belonging to this worktree not already in `worktree ps`
+    for (const extra of rawAgentsList) {
+      if (extra.worktreeId === wt.worktreeId && !seenSessionIds.has(extra.orcaSessionId)) {
+        seenSessionIds.add(extra.orcaSessionId);
+        agents.push(
+          makeAgentSummary({
+            orcaSessionId: extra.orcaSessionId,
+            kind: extra.kind,
+            agent: extra.agent,
+            state: extra.state,
+            worktreeId: wt.worktreeId,
+            repoId: wt.repoId,
+            repo: proj.name,
+            workspace: extra.workspace || wt.displayName || 'main',
+            title: (extra as { title?: string }).title || `${extra.agent} セッション`,
+            lastPrompt: null,
+            lastAssistantMessage: extra.lastAssistantMessage ?? null,
+            paneKey: (extra as { paneKey?: string }).paneKey ?? null,
+            address: extra.kind === 'chat' ? `orca_session_id:${extra.orcaSessionId}` : null,
+            unread: false,
+            updatedAt: extra.updatedAt ?? 0,
+          }),
+        );
+      }
+    }
+
+    agents.sort((a, b) => {
+      const score = (x: OrcaAgentSummary) =>
+        x.state === 'blocked' || x.state === 'waiting'
+          ? 3
+          : x.state === 'working'
+            ? 2
+            : x.needsAttention
+              ? 1
+              : 0;
+      const diff = score(b) - score(a);
+      return diff !== 0 ? diff : b.updatedAt - a.updatedAt;
+    });
+
+    const wtSummary: OrcaWorktreeSummary = {
+      worktreeId: wt.worktreeId,
+      repoId: wt.repoId,
+      repo: proj.name,
+      path: wt.path,
+      branch: normalizeBranch(wt.branch),
+      displayName: wt.displayName || normalizeBranch(wt.branch) || path.basename(wt.path),
+      workspaceStatus: wt.workspaceStatus || 'in-progress',
+      comment: wt.comment || '',
+      isMainWorktree: Boolean(wt.isMainWorktree),
+      isActive: Boolean(wt.isActive),
+      unread: Boolean(wt.unread),
+      lastActivityAt: Math.max(
+        wt.lastActivityAt ?? 0,
+        ...agents.map((a) => a.updatedAt),
+      ),
+      agents,
+    };
+
+    proj.worktrees.push(wtSummary);
+    proj.totalAgentCount += agents.length;
+    proj.activeAgentCount += agents.filter((a) => a.state === 'working').length;
+    proj.attentionCount += agents.filter((a) => a.needsAttention).length;
+    proj.lastActivityAt = Math.max(proj.lastActivityAt, wtSummary.lastActivityAt);
+  }
+
+  const projects = Array.from(projectsById.values());
+  for (const proj of projects) {
+    proj.worktrees.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  }
+  projects.sort((a, b) => {
+    if (a.attentionCount !== b.attentionCount) return b.attentionCount - a.attentionCount;
+    if (a.activeAgentCount !== b.activeAgentCount) return b.activeAgentCount - a.activeAgentCount;
+    if (a.lastActivityAt !== b.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+    return a.name.localeCompare(b.name);
+  });
+
+  const inboxQuestions: OrcaInboxQuestion[] = (inboxRes.result?.messages ?? [])
+    .filter((m) => m.type === 'question' && !m.repliedAt)
+    .map((m) => ({
+      id: m.id ?? m.messageId ?? '',
+      type: m.type ?? 'question',
+      subject: m.subject ?? '(件名なし)',
+      body: m.body ?? '',
+      from: m.from ?? null,
+      to: m.to ?? null,
+      createdAt: m.createdAt ?? new Date().toISOString(),
+    }))
+    .filter((m) => m.id.length > 0);
+
+  const activeAgents = projects.reduce((acc, p) => acc + p.activeAgentCount, 0);
+  const attentionCount =
+    projects.reduce((acc, p) => acc + p.attentionCount, 0) + inboxQuestions.length;
+
+  return {
+    projects,
+    inboxQuestions,
+    totalProjects: projects.length,
+    activeAgents,
+    attentionCount,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function readOrcaSessionTranscript(
+  sessionId: string,
+  limit = 40,
+): Promise<OrcaSessionTranscript> {
+  const cleanId = sessionId.startsWith('orca_session_id:')
+    ? sessionId.slice('orca_session_id:'.length)
+    : sessionId;
+  const fullId = `orca_session_id:${cleanId}`;
+  const clampedLimit = Math.max(5, Math.min(100, limit));
+
+  const [readRes, showRes, termRes] = await Promise.all([
+    runOrcaJson<{
+      orcaSessionId?: string;
+      kind?: 'chat' | 'terminal';
+      agent?: string;
+      state?: string;
+      limited?: boolean;
+      entries?: Array<{
+        kind?: string;
+        role?: string;
+        text?: string;
+        content?: string;
+        message?: string;
+        name?: string;
+        state?: string;
+      }>;
+    }>(['agent', 'read', fullId, '--limit', String(clampedLimit)], 15_000),
+    runOrcaJson<{
+      kind?: 'chat' | 'terminal';
+      places?: Array<OrcaAgentRow & { title?: string; paneKey?: string }>;
+    }>(['agent', 'show', fullId], 15_000),
+    runOrcaJson<{ terminals?: RawTerminalRow[] }>(['terminal', 'list'], 10_000),
+  ]);
+
+  if (!readRes.ok) {
+    throw new Error(`Orcaセッションの読み取りに失敗しました: ${readRes.errorMessage}`);
+  }
+
+  const place = showRes.result?.places?.[0];
+  const kind: 'chat' | 'terminal' =
+    readRes.result?.kind === 'terminal' || place?.kind === 'terminal' ? 'terminal' : 'chat';
+
+  const termHandleByPane = buildTerminalHandleMap(termRes.result?.terminals ?? []);
+  let replyTarget: string | null = null;
+  if (kind === 'chat') {
+    replyTarget = fullId;
+  } else if (place?.paneKey && termHandleByPane.has(place.paneKey)) {
+    replyTarget = termHandleByPane.get(place.paneKey)!;
+  }
+
+  const rawEntries = readRes.result?.entries ?? [];
+  const entries: OrcaTranscriptEntry[] = rawEntries.map((entry, index) => {
+    if (entry.kind === 'tool') {
+      return {
+        index,
+        kind: 'tool',
+        toolName: entry.name || 'tool',
+        toolState: entry.state || 'completed',
+      };
+    }
+    const text = entry.text ?? entry.content ?? entry.message ?? '';
+    if (entry.kind === 'message' || entry.role || text) {
+      return {
+        index,
+        kind: 'message',
+        role: entry.role || (entry.kind === 'assistant' ? 'assistant' : 'assistant'),
+        text: String(text),
+      };
+    }
+    return {
+      index,
+      kind: 'other',
+      text: JSON.stringify(entry),
+    };
+  });
+
+  return {
+    orcaSessionId: cleanId,
+    kind,
+    agent: readRes.result?.agent || place?.agent || 'agent',
+    state: place?.state || readRes.result?.state || 'done',
+    worktreeId: place?.worktreeId ?? null,
+    repo: place?.repo ?? null,
+    workspace: place?.workspace ?? null,
+    title: place?.title ?? null,
+    replyTarget,
+    canReply: Boolean(replyTarget),
+    entries,
+    limited: Boolean(readRes.result?.limited),
+    updatedAt: place?.updatedAt ?? null,
+  };
+}
+
+export async function sendMessageToOrcaSession(params: {
+  target: string;
+  body: string;
+  subject?: string;
+  type?: 'dispatch' | 'question' | 'status';
+}): Promise<OrcaSendMessageResult> {
+  const tmpFile = path.join(os.tmpdir(), `tododone-reply-${crypto.randomUUID()}.md`);
+  fs.writeFileSync(tmpFile, params.body, 'utf8');
+  try {
+    const args = [
+      'orchestration',
+      'send',
+      '--to',
+      params.target,
+      '--subject',
+      params.subject?.trim() || 'ToDoDoneからの回答・メッセージ',
+      '--body-file',
+      tmpFile,
+    ];
+    if (params.type && params.type !== 'status') {
+      args.push('--type', params.type);
+    }
+
+    const res = await runOrcaJson<{
+      messageId?: string;
+      id?: string;
+      warnings?: string[];
+      receipt?: { detail?: string; warnings?: string[] };
+    }>(args, 25_000);
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        warnings: [],
+        detail: res.errorMessage || 'メッセージ送信に失敗しました。',
+      };
+    }
+
+    const warnings = [
+      ...(Array.isArray(res.result?.warnings) ? res.result!.warnings! : []),
+      ...(Array.isArray(res.result?.receipt?.warnings) ? res.result!.receipt!.warnings! : []),
+    ];
+
+    return {
+      ok: true,
+      messageId: res.result?.messageId ?? res.result?.id ?? null,
+      warnings,
+      detail: res.result?.receipt?.detail,
+    };
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore temp cleanup error
+    }
+  }
+}
+
+export async function replyToOrcaInboxMessage(params: {
+  messageId: string;
+  body: string;
+}): Promise<OrcaSendMessageResult> {
+  const tmpFile = path.join(os.tmpdir(), `tododone-inbox-reply-${crypto.randomUUID()}.md`);
+  fs.writeFileSync(tmpFile, params.body, 'utf8');
+  try {
+    const res = await runOrcaJson<{ messageId?: string; id?: string; warnings?: string[] }>(
+      ['orchestration', 'reply', '--id', params.messageId, '--body-file', tmpFile],
+      25_000,
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        warnings: [],
+        detail: res.errorMessage || 'インボックスへの返信に失敗しました。',
+      };
+    }
+    return {
+      ok: true,
+      messageId: res.result?.messageId ?? res.result?.id ?? null,
+      warnings: Array.isArray(res.result?.warnings) ? res.result!.warnings! : [],
+    };
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore
+    }
   }
 }

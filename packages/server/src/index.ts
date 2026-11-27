@@ -9,6 +9,9 @@ import {
   type CreateTaskInput,
   type LlmModelInfo,
   type LlmTestResult,
+  type OrcaOverview,
+  type OrcaSendMessageResult,
+  type OrcaSessionTranscript,
   type SpecDocument,
 } from '@tododone/shared';
 import { AppDatabase } from './db.js';
@@ -361,7 +364,122 @@ export function createAppServer(options: ServerOptions = {}) {
 
       if (pathname === '/api/runner/refresh' && method === 'POST') {
         const refreshed = await hub.callRunnerRpc('orca_refresh', {}, 20_000);
-        sendJson(res, 200, { ok: true, refreshed, runner: hub.getRunnerStatus() });
+        sendJson(res, 200, { ok: true, refreshed, runner: hub.getRunnerStatus(), orcaOverview: hub.getOrcaOverview() });
+        return;
+      }
+
+      // --- Live Orca Projects & Interactive Q&A Routes ---
+      if (pathname === '/api/orca/overview' && method === 'GET') {
+        sendJson(res, 200, { overview: hub.getOrcaOverview() });
+        return;
+      }
+
+      if (pathname === '/api/orca/refresh' && method === 'POST') {
+        const overview = await hub.callRunnerRpc<OrcaOverview>('orca_overview', {}, 25_000);
+        hub.setOrcaOverview(overview);
+        sendJson(res, 200, { overview });
+        return;
+      }
+
+      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply))?$/);
+      if (orcaSessionMatch) {
+        const sessionId = decodeURIComponent(orcaSessionMatch[1]);
+        const action = orcaSessionMatch[2];
+
+        if (!action && method === 'GET') {
+          const limit = Number(url.searchParams.get('limit') || 40);
+          const transcript = await hub.callRunnerRpc<OrcaSessionTranscript>(
+            'orca_read_session',
+            { sessionId, limit },
+            25_000,
+          );
+          sendJson(res, 200, { transcript });
+          return;
+        }
+
+        if (action === 'reply' && method === 'POST') {
+          const body = await readJsonBody<{
+            message?: string;
+            target?: string;
+            subject?: string;
+            type?: 'dispatch' | 'question' | 'status';
+          }>(req);
+          const message = body.message?.trim() ?? '';
+          if (!message) {
+            sendJson(res, 400, { error: '送信する回答・メッセージを入力してください。' });
+            return;
+          }
+          const target =
+            body.target?.trim() ||
+            (sessionId.startsWith('orca_session_id:') || sessionId.startsWith('term_')
+              ? sessionId
+              : `orca_session_id:${sessionId}`);
+          const result = await hub.callRunnerRpc<OrcaSendMessageResult>(
+            'orca_send_message',
+            {
+              target,
+              body: message,
+              subject: body.subject ?? 'ToDoDoneからの回答',
+              type: body.type ?? 'dispatch',
+            },
+            30_000,
+          );
+          if (!result.ok) {
+            sendJson(res, 502, { error: result.detail || 'Orcaセッションへの送信に失敗しました。', result });
+            return;
+          }
+          sendJson(res, 200, { result });
+          return;
+        }
+      }
+
+      const inboxReplyMatch = pathname.match(/^\/api\/orca\/inbox\/([^/]+)\/reply$/);
+      if (inboxReplyMatch && method === 'POST') {
+        const messageId = decodeURIComponent(inboxReplyMatch[1]);
+        const body = await readJsonBody<{ message?: string }>(req);
+        const message = body.message?.trim() ?? '';
+        if (!message) {
+          sendJson(res, 400, { error: '返信内容を入力してください。' });
+          return;
+        }
+        const result = await hub.callRunnerRpc<OrcaSendMessageResult>(
+          'orca_reply_inbox',
+          { messageId, body: message },
+          30_000,
+        );
+        if (!result.ok) {
+          sendJson(res, 502, { error: result.detail || 'インボックスへの返信に失敗しました。', result });
+          return;
+        }
+        sendJson(res, 200, { result });
+        return;
+      }
+
+      if (pathname === '/api/orca/worktrees/launch' && method === 'POST') {
+        const body = await readJsonBody<{
+          worktreeId?: string;
+          agent?: string;
+          prompt?: string;
+        }>(req);
+        if (!body.worktreeId || !body.prompt?.trim()) {
+          sendJson(res, 400, { error: 'worktreeId とメッセージ内容が必要です。' });
+          return;
+        }
+        const settings = db.getSettings();
+        const launch = await hub.callRunnerRpc<{
+          surface: 'chat' | 'terminal';
+          handle: string;
+          sessionId: string | null;
+        }>(
+          'orca_launch_session',
+          {
+            worktreeId: body.worktreeId,
+            agent: body.agent?.trim() || settings.defaultAgent || 'antigravity',
+            prompt: body.prompt.trim(),
+          },
+          45_000,
+        );
+        sendJson(res, 201, { launch });
         return;
       }
 
