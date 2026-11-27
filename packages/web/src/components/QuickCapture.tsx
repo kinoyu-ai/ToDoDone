@@ -59,9 +59,9 @@ export function QuickCapture({ settings, agents, onCreate }: QuickCaptureProps) 
           value={memo}
           onChange={(e) => setMemo(e.target.value)}
           onKeyDown={handleKeyDown}
-          rows={2}
-          placeholder="メモを追加するだけ（Enterで追加 / Shift+Enterで改行）&#10;例：読書ページ記録アプリが欲しい / macuiの通知を改善したい"
-          className="w-full resize-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[14px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:bg-white focus:outline-none"
+          rows={3}
+          placeholder="メモを追加（Enterで追加 / Shift+Enterで改行）&#10;例：読書記録アプリが欲しい / macuiの通知を改善"
+          className="w-full resize-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:bg-white focus:outline-none"
         />
       </div>
 
