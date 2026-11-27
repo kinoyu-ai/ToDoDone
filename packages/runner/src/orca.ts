@@ -54,9 +54,15 @@ async function runOrcaJson<T>(
 }
 
 export async function checkOrcaReady(): Promise<boolean> {
-  const res = await runOrcaJson<{ runtimeReachable?: boolean; runtimeState?: string }>(['status'], 10_000);
+  const res = await runOrcaJson<{
+    runtimeReachable?: boolean;
+    runtime?: { reachable?: boolean; state?: string };
+  }>(['status'], 10_000);
   if (!res.ok) return false;
-  if (res.result && typeof res.result.runtimeReachable === 'boolean') {
+  if (typeof res.result?.runtime?.reachable === 'boolean') {
+    return res.result.runtime.reachable;
+  }
+  if (typeof res.result?.runtimeReachable === 'boolean') {
     return res.result.runtimeReachable;
   }
   return /runtimeReachable:\s*true/i.test(res.rawStdout);
