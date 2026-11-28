@@ -152,13 +152,11 @@ test('Server serves legacy.html for iPad mini 1st gen UA and legacy assets stay 
   const legacyJs = fs.readFileSync(path.join(webPublicDir, 'legacy.js'), 'utf8');
   const legacyCss = fs.readFileSync(path.join(webPublicDir, 'legacy.css'), 'utf8');
 
-  // Strip comments and string literals before syntax token checks
+  // Strip comments and string literals in a single pass so http:// inside strings stays intact
   const stripJsCommentsAndStrings = (src: string) =>
-    src
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/[^\n]*/g, '')
-      .replace(/'(?:\\.|[^'\\])*'/g, "''")
-      .replace(/"(?:\\.|[^"\\])*"/g, '""');
+    src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, (m) =>
+      m.startsWith("'") ? "''" : m.startsWith('"') ? '""' : '',
+    );
   const legacyJsCode = stripJsCommentsAndStrings(legacyJs);
   const legacyCssCode = legacyCss.replace(/\/\*[\s\S]*?\*\//g, '');
 

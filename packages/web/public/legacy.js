@@ -73,7 +73,13 @@
     taskDetailLoading: false,
     modalLaunchDraft: '',
     modalReplyDraft: '',
-    modalFeedbackDraft: ''
+    modalFeedbackDraft: '',
+    settingsDraft: null,
+    settingsModels: [],
+    settingsLoadingModels: false,
+    settingsTesting: false,
+    settingsSaving: false,
+    settingsTestResult: null
   };
 
   var toastTimer = null;
@@ -1265,6 +1271,186 @@
         }
       }
       html.push('</div>');
+    } else if (state.modal.kind === 'settings') {
+      var sd = state.settingsDraft || state.settings || {};
+      var agents = (state.runner && state.runner.installedAgents && state.runner.installedAgents.length > 0)
+        ? state.runner.installedAgents
+        : [
+            { id: 'antigravity', label: 'Antigravity' },
+            { id: 'claude', label: 'Claude' },
+            { id: 'codex', label: 'Codex' }
+          ];
+
+      html.push('<div class="modal-head">');
+      html.push('<h2 class="modal-title">設定（ローカル LLM · プロジェクト）</h2>');
+      html.push('<button type="button" class="modal-close" data-action="close-modal">✕</button>');
+      html.push('</div>');
+
+      html.push('<div class="modal-body">');
+
+      html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">ローカル LLM 接続先</div>');
+
+      html.push('<div class="detail-actions">');
+      html.push(
+        '<button type="button" class="action-btn" data-action="settings-preset" data-url="http://127.0.0.1:1234/v1" data-node="runner">LM Studio (TUF01:1234)</button>'
+      );
+      html.push(
+        '<button type="button" class="action-btn" data-action="settings-preset" data-url="http://127.0.0.1:11434/v1" data-node="runner">Ollama (TUF01:11434)</button>'
+      );
+      html.push('</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-llm-node">実行ノード</label>');
+      html.push('<select id="set-llm-node" class="form-select" data-set-field="llmExecutionNode">');
+      html.push(
+        '<option value="runner"' +
+          (sd.llmExecutionNode !== 'server' ? ' selected="selected"' : '') +
+          '>TUF01 (Windows PC 側)</option>'
+      );
+      html.push(
+        '<option value="server"' +
+          (sd.llmExecutionNode === 'server' ? ' selected="selected"' : '') +
+          '>intel-server-LZ (サーバー側)</option>'
+      );
+      html.push('</select>');
+      html.push('</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-llm-url">Base URL (OpenAI互換)</label>');
+      html.push(
+        '<input type="text" id="set-llm-url" class="form-input mono" data-set-field="llmBaseUrl" value="' +
+          escapeHtml(sd.llmBaseUrl || 'http://127.0.0.1:1234/v1') +
+          '" placeholder="http://127.0.0.1:1234/v1" />'
+      );
+      html.push('</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-llm-key">API Key / トークン（LM Studio 認証ON時は必須）</label>');
+      html.push(
+        '<input type="text" id="set-llm-key" class="form-input mono" data-set-field="llmApiKey" value="' +
+          escapeHtml(sd.llmApiKey || '') +
+          '" placeholder="空欄または lm-studio トークンを入力" />'
+      );
+      html.push('</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-llm-model">モデル名（空欄なら自動選択）</label>');
+      html.push(
+        '<input type="text" id="set-llm-model" class="form-input mono" data-set-field="llmModel" value="' +
+          escapeHtml(sd.llmModel || '') +
+          '" placeholder="例: qwen3-8b（空欄で自動）" />'
+      );
+      html.push('<div class="detail-actions" style="margin-top:8px;margin-bottom:0;">');
+      html.push(
+        '<button type="button" class="action-btn" data-action="settings-fetch-models"' +
+          (state.settingsLoadingModels ? ' disabled="disabled"' : '') +
+          '>' +
+          (state.settingsLoadingModels ? 'モデル取得中...' : 'モデル一覧を取得') +
+          '</button>'
+      );
+      html.push(
+        '<button type="button" class="action-btn" data-action="settings-test-llm"' +
+          (state.settingsTesting ? ' disabled="disabled"' : '') +
+          '>' +
+          (state.settingsTesting ? 'テスト中...' : '接続テスト') +
+          '</button>'
+      );
+      html.push('</div>');
+
+      if (state.settingsModels && state.settingsModels.length > 0) {
+        html.push('<div class="model-chips">');
+        for (i = 0; i < state.settingsModels.length; i++) {
+          var mid = state.settingsModels[i].id;
+          html.push(
+            '<button type="button" class="model-chip mono" data-action="settings-pick-model" data-model="' +
+              escapeHtml(mid) +
+              '">' +
+              escapeHtml(mid) +
+              '</button>'
+          );
+        }
+        html.push('</div>');
+      }
+
+      if (state.settingsTestResult) {
+        var trRes = state.settingsTestResult;
+        html.push('<div class="test-result' + (trRes.ok ? '' : ' is-error') + '">');
+        if (trRes.ok) {
+          html.push(
+            '接続OK · モデル: ' +
+              escapeHtml(trRes.model || '') +
+              ' (' +
+              escapeHtml(trRes.latencyMs || 0) +
+              'ms)'
+          );
+        } else {
+          html.push('接続失敗: ' + escapeHtml(trRes.error || 'エラー'));
+        }
+        html.push('</div>');
+      }
+      html.push('</div>');
+      html.push('</div>');
+
+      html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">プロジェクト・Orca 設定</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-proj-root">新規プロジェクト保存先</label>');
+      html.push(
+        '<input type="text" id="set-proj-root" class="form-input mono" data-set-field="projectsRootDir" value="' +
+          escapeHtml(sd.projectsRootDir || 'D:\\AI\\Projects') +
+          '" />'
+      );
+      html.push('</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-agent">デフォルト Orca エージェント</label>');
+      html.push('<select id="set-agent" class="form-select" data-set-field="defaultAgent">');
+      for (i = 0; i < agents.length; i++) {
+        var agOpt = agents[i];
+        html.push(
+          '<option value="' +
+            escapeHtml(agOpt.id) +
+            '"' +
+            (sd.defaultAgent === agOpt.id ? ' selected="selected"' : '') +
+            '>' +
+            escapeHtml(agOpt.label || agOpt.id) +
+            '</option>'
+        );
+      }
+      html.push('</select>');
+      html.push('</div>');
+
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="autoStartLmStudio"' +
+          (sd.autoStartLmStudio ? ' checked="checked"' : '') +
+          ' />LM Studio サーバーを自動起動する'
+      );
+      html.push('</label>');
+
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="githubAutoCreate"' +
+          (sd.githubAutoCreate ? ' checked="checked"' : '') +
+          ' />新規作成時に GitHub プライベートリポジトリも自動作成'
+      );
+      html.push('</label>');
+      html.push('</div>');
+
+      html.push('<div class="detail-actions">');
+      html.push(
+        '<button type="button" class="action-btn is-primary" data-action="settings-save"' +
+          (state.settingsSaving ? ' disabled="disabled"' : '') +
+          '>' +
+          (state.settingsSaving ? '保存中...' : '設定を保存') +
+          '</button>'
+      );
+      html.push('<button type="button" class="action-btn" data-action="close-modal">閉じる</button>');
+      html.push('</div>');
+
+      html.push('</div>');
     }
 
     var nextModalHtml = html.join('');
@@ -1581,7 +1767,32 @@
     var btnAuto = document.getElementById('btn-auto');
     var btnTheme = document.getElementById('btn-theme');
     var btnRefresh = document.getElementById('btn-refresh');
+    var btnSettings = document.getElementById('btn-settings');
+    var runnerPill = document.getElementById('runner-pill');
     var backdrop = document.getElementById('modal-backdrop');
+
+    function openSettingsModal() {
+      var s = state.settings || {};
+      state.settingsDraft = {
+        llmBaseUrl: s.llmBaseUrl || 'http://127.0.0.1:1234/v1',
+        llmApiKey: s.llmApiKey || '',
+        llmModel: s.llmModel || '',
+        llmExecutionNode: s.llmExecutionNode || 'runner',
+        projectsRootDir: s.projectsRootDir || 'D:\\AI\\Projects',
+        defaultAgent: s.defaultAgent || 'antigravity',
+        autoStartLmStudio: s.autoStartLmStudio !== false,
+        githubAutoCreate: s.githubAutoCreate !== false
+      };
+      state.settingsTestResult = null;
+      state.modal = { kind: 'settings' };
+      renderModal(true);
+    }
+
+    if (btnSettings) btnSettings.addEventListener('click', openSettingsModal);
+    if (runnerPill) {
+      runnerPill.style.cursor = 'pointer';
+      runnerPill.addEventListener('click', openSettingsModal);
+    }
 
     if (projectSelect) {
       projectSelect.addEventListener('change', function () {
@@ -1651,9 +1862,28 @@
         state.modalFeedbackDraft = t.value;
         return;
       }
+      var setField = t.getAttribute && t.getAttribute('data-set-field');
+      if (setField && state.settingsDraft) {
+        state.settingsDraft[setField] = t.value;
+        return;
+      }
       var draftKey = t.getAttribute && t.getAttribute('data-draft-key');
       if (draftKey) {
         state.replyDrafts[draftKey] = t.value;
+      }
+    });
+
+    document.addEventListener('change', function (e) {
+      var t = e.target;
+      if (!t || !t.getAttribute || !state.settingsDraft) return;
+      var setField = t.getAttribute('data-set-field');
+      if (setField) {
+        state.settingsDraft[setField] = t.value;
+        return;
+      }
+      var setCheck = t.getAttribute('data-set-check');
+      if (setCheck) {
+        state.settingsDraft[setCheck] = Boolean(t.checked);
       }
     });
 
@@ -1803,6 +2033,61 @@
         state.modalReplyDraft = '';
         renderModal(true);
         loadTranscript(sid, 30);
+      } else if (action === 'settings-preset') {
+        if (!state.settingsDraft) return;
+        state.settingsDraft.llmBaseUrl = btn.getAttribute('data-url') || 'http://127.0.0.1:1234/v1';
+        state.settingsDraft.llmExecutionNode = btn.getAttribute('data-node') || 'runner';
+        renderModal(true);
+      } else if (action === 'settings-pick-model') {
+        if (!state.settingsDraft) return;
+        state.settingsDraft.llmModel = btn.getAttribute('data-model') || '';
+        renderModal(true);
+      } else if (action === 'settings-fetch-models') {
+        if (!state.settingsDraft || state.settingsLoadingModels) return;
+        state.settingsLoadingModels = true;
+        renderModal(true);
+        apiRequest('POST', '/api/llm/models', state.settingsDraft, function (err, res) {
+          state.settingsLoadingModels = false;
+          if (err) {
+            showToast(err.message, true);
+          } else {
+            state.settingsModels = (res && res.models) || [];
+            showToast('モデル ' + state.settingsModels.length + '件を取得しました', false);
+          }
+          renderModal(true);
+        });
+      } else if (action === 'settings-test-llm') {
+        if (!state.settingsDraft || state.settingsTesting) return;
+        state.settingsTesting = true;
+        state.settingsTestResult = null;
+        renderModal(true);
+        apiRequest('POST', '/api/llm/test', state.settingsDraft, function (err, res) {
+          state.settingsTesting = false;
+          if (err) {
+            state.settingsTestResult = { ok: false, error: err.message };
+          } else {
+            state.settingsTestResult = (res && res.result) || { ok: false, error: '応答なし' };
+          }
+          renderModal(true);
+        });
+      } else if (action === 'settings-save') {
+        if (!state.settingsDraft || state.settingsSaving) return;
+        state.settingsSaving = true;
+        renderModal(true);
+        apiRequest('PUT', '/api/settings', state.settingsDraft, function (err, res) {
+          state.settingsSaving = false;
+          if (err) {
+            showToast(err.message, true);
+            renderModal(true);
+            return;
+          }
+          if (res && res.settings) {
+            state.settings = res.settings;
+          }
+          state.modal = null;
+          showToast('設定を保存しました', false);
+          renderAll(true);
+        });
       } else if (action === 'close-modal') {
         state.modal = null;
         state.taskDetail = null;

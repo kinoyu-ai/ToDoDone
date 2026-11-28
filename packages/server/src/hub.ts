@@ -701,6 +701,22 @@ export class RealtimeHub {
     this.closed = true;
     clearInterval(this.watchTimer);
     this.rejectAllPendingRpcs('サーバー終了');
+    for (const client of this.uiClients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    this.uiClients.clear();
+    if (this.runnerSocket) {
+      try {
+        this.runnerSocket.terminate();
+      } catch {
+        // ignore
+      }
+      this.runnerSocket = null;
+    }
     this.uiWss.close();
     this.runnerWss.close();
   }
