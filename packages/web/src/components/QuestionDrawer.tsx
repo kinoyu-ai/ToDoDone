@@ -1,6 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, MessageSquare, Send, X } from 'lucide-react';
-import type { ExtractedQuestion, OrcaSessionTranscript } from '@tododone/shared';
+import {
+  Check,
+  Loader2,
+  MessageSquare,
+  MonitorSmartphone,
+  RefreshCw,
+  Send,
+  X,
+} from 'lucide-react';
+import type {
+  ExtractedQuestion,
+  HumanActionKind,
+  HumanActionPlan,
+  OrcaSessionTranscript,
+} from '@tododone/shared';
 import { api } from '../api';
 
 interface QuestionDrawerProps {
@@ -8,6 +21,7 @@ interface QuestionDrawerProps {
   replyTarget: string | null;
   projectName: string;
   initialQuestion: ExtractedQuestion | null;
+  initialAction?: HumanActionPlan | null;
   fallbackMessage: string | null;
   runnerConnected: boolean;
   onAnswered: () => void;
@@ -16,11 +30,20 @@ interface QuestionDrawerProps {
   onToast: (text: string, kind?: 'info' | 'error') => void;
 }
 
+const ACTION_KIND_LABEL: Record<HumanActionKind, string> = {
+  device_action: 'PC・デバイス操作',
+  question: '質問への回答',
+  approval: '実行の確認・許可',
+  review: '仕上がり確認',
+  none: '確認事項',
+};
+
 export function QuestionDrawer({
   sessionId,
   replyTarget,
   projectName,
   initialQuestion,
+  initialAction = null,
   fallbackMessage,
   runnerConnected,
   onAnswered,
@@ -29,11 +52,14 @@ export function QuestionDrawer({
   onToast,
 }: QuestionDrawerProps) {
   const [transcript, setTranscript] = useState<OrcaSessionTranscript | null>(null);
+  const [manualAction, setManualAction] = useState<HumanActionPlan | null>(null);
   const [loading, setLoading] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
   const [customText, setCustomText] = useState('');
   const [sending, setSending] = useState(false);
 
-  // Fetch full recent transcript when opened so truncated summaries expand into full options
+  // Fetch full recent transcript when opened so truncated summaries expand into full options/steps
   useEffect(() => {
     if (!runnerConnected) return;
     let alive = true;
@@ -44,7 +70,7 @@ export function QuestionDrawer({
         if (alive) setTranscript(res.transcript);
       })
       .catch(() => {
-        // fall back cleanly to initialQuestion
+        // fall back cleanly to initialAction / initialQuestion
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -54,6 +80,16 @@ export function QuestionDrawer({
     };
   }, [sessionId, runnerConnected]);
 
+  // Prefer LLM-analyzed action over heuristic fallback
+  const pickBestAction = (): HumanActionPlan | null => {
+    const candidates = [manualAction, transcript?.humanAction ?? null, initialAction].filter(
+      (p): p is HumanActionPlan => Boolean(p),
+    );
+    const llmHit = candidates.find((p) => p.source === 'llm');
+    return llmHit ?? candidates[0] ?? null;
+  };
+
+  const actionPlan = pickBestAction();
   const effectiveQuestion = transcript?.extractedQuestion ?? initialQuestion;
   const lastAssistantText =
     transcript?.entries
@@ -62,6 +98,57 @@ export function QuestionDrawer({
       .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text)?.text ??
     fallbackMessage ??
     '';
+
+  const actionKind: HumanActionKind = actionPlan?.kind ?? 'question';
+  const isDeviceAction = actionKind === 'device_action';
+  const steps = actionPlan?.steps ?? [];
+
+  const headline = actionPlan?.headline || `${projectName} からの確認`;
+  const summary =
+    actionPlan?.summary ||
+    effectiveQuestion?.summary ||
+    lastAssistantText.slice(0, 260) ||
+    '確認・選択が必要です';
+
+  const options =
+    actionPlan && actionPlan.options.length > 0
+      ? actionPlan.options
+      : effectiveQuestion && effectiveQuestion.options.length > 0
+        ? effectiveQuestion.options
+        : isDeviceAction
+          ? [
+              {
+                label: '操作を完了した・次へ進めて',
+                value: '案内されたPC・デバイスの操作を完了しました。続けてください。',
+                recommended: true,
+              },
+              {
+                label: 'うまくいかなかった・別案を教えて',
+                value: '操作を試しましたがうまくいきませんでした。確認ポイントか別案を教えてください。',
+              },
+            ]
+          : [
+              { label: 'はい、そのまま進めて', value: 'はい、その内容で進めてください。', recommended: true },
+              { label: 'おすすめ案にお任せ', value: 'おすすめ案で進めてください。' },
+            ];
+
+  const handleAnalyzeNow = async () => {
+    if (analyzing || !runnerConnected) return;
+    setAnalyzing(true);
+    try {
+      const res = await api.analyzeOrcaSession(sessionId);
+      if (res.humanAction) {
+        setManualAction(res.humanAction);
+        onToast('ローカルLLMで必要なアクションを整理しました');
+      } else {
+        onToast('解析対象の返答が見つかりませんでした', 'info');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
 
   const sendAnswer = async (text: string) => {
     const trimmed = text.trim();
@@ -83,25 +170,40 @@ export function QuestionDrawer({
     }
   };
 
-  const options = effectiveQuestion?.options ?? [
-    { label: 'はい、そのまま進めて', value: 'はい、その内容で進めてください。', recommended: true },
-    { label: 'おすすめ案にお任せ', value: 'おすすめ案で進めてください。' },
-  ];
-
   return (
     <div className="animate-drawer-drop border-t border-[var(--alert-border)] bg-[var(--alert-row)] px-4 py-4 sm:px-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--ink)]">
+          <div className="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-[var(--ink)]">
             <span className="font-mono-data inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--alert)] text-[12px] font-bold text-[var(--alert-ink)]">
-              ?
+              {isDeviceAction ? <MonitorSmartphone className="h-3.5 w-3.5" strokeWidth={2.2} /> : '?'}
             </span>
-            <span>{projectName} からの質問</span>
+            <span>{ACTION_KIND_LABEL[actionKind]}</span>
+            <span className="text-[var(--ink-3)]">·</span>
+            <span className="font-mono-data text-[11.5px] text-[var(--ink-2)]">{projectName}</span>
+            {actionPlan?.source === 'llm' ? (
+              <span className="font-mono-data rounded-md border border-[var(--border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-2)]">
+                ローカルLLM整理
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={analyzing || !runnerConnected}
+                onClick={() => void handleAnalyzeNow()}
+                className="font-mono-data inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)] disabled:opacity-45"
+                title="ローカルLLMで返答から必要な操作・質問を再整理する"
+              >
+                <RefreshCw className={`h-3 w-3 ${analyzing ? 'animate-spin' : ''}`} />
+                <span>{analyzing ? 'LLM解析中...' : 'LLMで整理'}</span>
+              </button>
+            )}
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ink-3)]" />}
           </div>
-          <p className="text-[15px] font-medium leading-relaxed text-[var(--ink)]">
-            {effectiveQuestion?.summary || lastAssistantText.slice(0, 260) || '確認・選択が必要です'}
-          </p>
+
+          {actionPlan?.headline && (
+            <p className="text-[15.5px] font-bold leading-snug text-[var(--ink)]">{headline}</p>
+          )}
+          <p className="text-[14.5px] font-medium leading-relaxed text-[var(--ink-2)]">{summary}</p>
         </div>
 
         <button
@@ -114,8 +216,62 @@ export function QuestionDrawer({
         </button>
       </div>
 
-      {/* Tap-to-choose options (44px+ touch targets for iPad) */}
-      <div className={`mt-3.5 grid gap-2 ${options.length === 2 || options.length === 4 ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
+      {/* Physical / PC / Device Steps Checklist (when human action involves operating a PC or device) */}
+      {steps.length > 0 && (
+        <div className="mt-3.5 space-y-2 rounded-xl border border-[var(--alert-border)] bg-[var(--bg-surface)] p-3">
+          <div className="flex items-center justify-between text-[11.5px] font-semibold text-[var(--ink-2)]">
+            <span>人間側で行う操作（タップでチェック）</span>
+            <span className="font-mono-data tabular-nums">
+              {Object.values(checkedSteps).filter(Boolean).length}/{steps.length}
+            </span>
+          </div>
+          <ol className="space-y-1.5">
+            {steps.map((step, idx) => {
+              const done = Boolean(checkedSteps[idx]);
+              return (
+                <li key={idx}>
+                  <button
+                    type="button"
+                    onClick={() => setCheckedSteps((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                    className={`flex min-h-[44px] w-full items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+                      done
+                        ? 'border-[var(--done-border)] bg-[var(--done-bg)] text-[var(--ink-2)]'
+                        : 'border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--ink)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <span
+                      className={`font-mono-data mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                        done
+                          ? 'bg-[var(--done)] text-white'
+                          : 'bg-[var(--alert)] text-[var(--alert-ink)]'
+                      }`}
+                    >
+                      {done ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} /> : idx + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 text-[13.5px] leading-snug">
+                      {step.target && (
+                        <span className="font-mono-data mr-1.5 inline-block rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--ink-2)]">
+                          {step.target}
+                        </span>
+                      )}
+                      <span className={done ? 'line-through opacity-75' : 'font-medium'}>
+                        {step.instruction}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
+
+      {/* Tap-to-choose options (46px touch targets for iPad) */}
+      <div
+        className={`mt-3.5 grid gap-2 ${
+          options.length === 2 || options.length === 4 ? 'sm:grid-cols-2' : 'grid-cols-1'
+        }`}
+      >
         {options.map((opt, idx) => (
           <button
             key={idx}
@@ -159,10 +315,9 @@ export function QuestionDrawer({
             type="button"
             disabled={!customText.trim() || sending || !runnerConnected}
             onClick={() => void sendAnswer(customText)}
-            aria-label="回答を送信"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--alert)] px-4 text-[13.5px] font-semibold text-[var(--alert-ink)] transition-colors hover:bg-[var(--alert-hover)] disabled:opacity-40"
+            className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--alert)] px-4 text-[13.5px] font-semibold text-[var(--alert-ink)] hover:bg-[var(--alert-hover)] disabled:opacity-40"
           >
-            <Send className="h-4 w-4" strokeWidth={2} />
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             <span>送信</span>
           </button>
         </div>
@@ -170,7 +325,7 @@ export function QuestionDrawer({
         <button
           type="button"
           onClick={onOpenFullChat}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+          className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
         >
           <MessageSquare className="h-4 w-4" strokeWidth={1.75} />
           <span>会話全文</span>

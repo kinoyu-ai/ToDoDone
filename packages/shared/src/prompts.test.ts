@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  extractHumanActionHeuristic,
   extractJsonObject,
   extractQuestionFromMessage,
+  normalizeHumanActionPlan,
   normalizeSpecDocument,
   normalizeSpecFeedback,
   normalizeTriageDecision,
@@ -103,4 +105,47 @@ test('extractQuestionFromMessage parses numbered options and question summary', 
   assert.equal(extracted.options.length, 2);
   assert.equal(extracted.options[0].recommended, true);
   assert.match(extracted.options[0].label, /ルーター直結/);
+});
+
+test('normalizeHumanActionPlan normalizes device_action steps and guarantees completion tap option', () => {
+  const plan = normalizeHumanActionPlan(
+    {
+      needsHumanAction: true,
+      kind: 'device_action',
+      headline: 'Tello起動とWi-Fi接続',
+      summary: '実機テストを始めるため、ドローンの電源を入れてPCからWi-Fi接続してください。',
+      steps: [
+        { target: 'Tello本体', instruction: '電源ボタンを押して起動する' },
+        { target: 'PC', instruction: 'Wi-Fi一覧から TELLO-XXXXXX を選んで接続する' },
+      ],
+      options: [],
+    },
+    'hash1234',
+    'fallback',
+    'qwen3-8b',
+    'llm',
+  );
+  assert.equal(plan.needsHumanAction, true);
+  assert.equal(plan.kind, 'device_action');
+  assert.equal(plan.steps.length, 2);
+  assert.equal(plan.steps[0].target, 'Tello本体');
+  assert.ok(plan.options.length >= 2);
+  assert.equal(plan.options[0].recommended, true);
+  assert.equal(plan.source, 'llm');
+});
+
+test('extractHumanActionHeuristic detects PC and physical device steps without LLM', () => {
+  const reply = [
+    '準備が整いました！実機テストに進むため、以下をお願いします。',
+    '- Tello本体の電源を入れて起動してください',
+    '- Windows PC の Wi-Fi を TELLO-123456 に接続してください',
+  ].join('\n');
+  const plan = extractHumanActionHeuristic(reply, 'h999');
+  assert.ok(plan);
+  assert.equal(plan.needsHumanAction, true);
+  assert.equal(plan.kind, 'device_action');
+  assert.equal(plan.steps.length, 2);
+  assert.equal(plan.steps[0].target, 'Tello本体');
+  assert.equal(plan.steps[1].target, 'PC');
+  assert.equal(plan.source, 'heuristic');
 });

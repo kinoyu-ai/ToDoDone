@@ -1,10 +1,16 @@
 import {
+  buildHumanActionAnalysisSystemPrompt,
+  buildHumanActionAnalysisUserPrompt,
   buildSpecSystemPrompt,
   buildSpecUserPrompt,
   extractJsonObject,
+  hashMessageText,
+  normalizeHumanActionPlan,
   normalizeSpecDocument,
   renderSpecMarkdown,
   type AppSettings,
+  type HumanActionAnalysisInput,
+  type HumanActionPlan,
   type LlmModelInfo,
   type LlmTestResult,
   type SpecDocument,
@@ -160,4 +166,22 @@ export async function generateSpecViaServer(
   const spec = normalizeSpecDocument(parsed, title, memo);
   const markdown = renderSpecMarkdown(spec, memo);
   return { spec, markdown, model };
+}
+
+export async function analyzeHumanActionViaServer(
+  settings: AppSettings,
+  input: HumanActionAnalysisInput & { messageHash?: string },
+): Promise<{ plan: HumanActionPlan; model: string }> {
+  const hash = input.messageHash || hashMessageText(input.assistantMessage);
+  const { model, content } = await callLlmChat(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.25) },
+    [
+      { role: 'system', content: buildHumanActionAnalysisSystemPrompt() },
+      { role: 'user', content: buildHumanActionAnalysisUserPrompt(input) },
+    ],
+    90_000,
+  );
+  const parsed = extractJsonObject<Partial<HumanActionPlan> & Record<string, unknown>>(content);
+  const plan = normalizeHumanActionPlan(parsed, hash, input.assistantMessage, model, 'llm');
+  return { plan, model };
 }

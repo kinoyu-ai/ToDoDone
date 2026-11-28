@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   CreateTaskInput,
+  HumanActionPlan,
   LlmModelInfo,
   LlmTestResult,
   OrcaOverview,
@@ -95,6 +96,14 @@ export const api = {
   readOrcaSession: (sessionId: string, limit = 40) =>
     request<{ transcript: OrcaSessionTranscript }>(
       `/api/orca/sessions/${encodeURIComponent(sessionId)}?limit=${limit}`,
+    ),
+  analyzeOrcaSession: (sessionId: string) =>
+    request<{ humanAction: HumanActionPlan | null }>(
+      `/api/orca/sessions/${encodeURIComponent(sessionId)}/analyze`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
     ),
   replyOrcaSession: (
     sessionId: string,

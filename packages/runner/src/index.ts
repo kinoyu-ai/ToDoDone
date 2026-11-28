@@ -12,7 +12,12 @@ import type {
   ServerToRunnerMessage,
 } from '@tododone/shared';
 import { checkGhReady } from './git.js';
-import { generateSpecWithLocalLlm, listLlmModels, testLlmFromRunner } from './llm.js';
+import {
+  analyzeHumanActionWithLocalLlm,
+  generateSpecWithLocalLlm,
+  listLlmModels,
+  testLlmFromRunner,
+} from './llm.js';
 import {
   checkOrcaReady,
   getOrcaOverview,
@@ -289,6 +294,25 @@ class ToDoDoneRunner {
             memo: string;
           };
           result = await generateSpecWithLocalLlm(settings, title, memo);
+          break;
+        }
+        case 'llm_analyze_human_action': {
+          const { settings, projectName, sessionTitle, assistantMessage, recentUserMessage, messageHash } =
+            payload as {
+              settings: AppSettings;
+              projectName: string;
+              sessionTitle?: string | null;
+              assistantMessage: string;
+              recentUserMessage?: string | null;
+              messageHash?: string;
+            };
+          result = await analyzeHumanActionWithLocalLlm(settings, {
+            projectName,
+            sessionTitle,
+            assistantMessage,
+            recentUserMessage,
+            messageHash,
+          });
           break;
         }
         case 'orca_refresh': {

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FolderGit2,
   Loader2,
+  MonitorSmartphone,
   Moon,
   Radio,
   RefreshCw,
@@ -661,7 +662,7 @@ export function App() {
             {(
               [
                 { id: 'all', label: 'すべて', count: counts.all },
-                { id: 'question', label: '? 質問', count: counts.question },
+                { id: 'question', label: '? 要対応', count: counts.question },
                 { id: 'active', label: '進行中', count: counts.active },
                 { id: 'done', label: 'Done', count: counts.done },
               ] as const
@@ -780,11 +781,30 @@ export function App() {
                   ? Math.max(0, Math.ceil((Date.parse(task.detectAfter) - nowMs) / 1000))
                   : null;
 
+              const humanAction = agent?.humanAction ?? null;
+              const isDeviceAction = Boolean(
+                row.hasQuestion && humanAction?.needsHumanAction && humanAction.kind === 'device_action',
+              );
+              const actionKindChip =
+                row.hasQuestion && humanAction?.needsHumanAction
+                  ? humanAction.kind === 'device_action'
+                    ? 'PC・操作'
+                    : humanAction.kind === 'approval'
+                      ? '承認待ち'
+                      : humanAction.kind === 'review'
+                        ? '確認'
+                        : '質問'
+                  : null;
+
               const titleText = task ? task.title : agent?.title ?? 'Orca セッション';
               const subtitleText = row.hasQuestion
-                ? agent?.extractedQuestion?.summary ||
-                  agent?.attentionReason ||
-                  (task?.status === 'needs_review' ? '確認・フィードバック待ち' : 'Orcaから質問があります')
+                ? humanAction?.needsHumanAction
+                  ? humanAction.steps.length > 0
+                    ? `${humanAction.headline}（手順 ${humanAction.steps.length}件）`
+                    : `${humanAction.headline} — ${humanAction.summary}`
+                  : agent?.extractedQuestion?.summary ||
+                    agent?.attentionReason ||
+                    (task?.status === 'needs_review' ? '確認・フィードバック待ち' : 'Orcaから質問があります')
                 : countdownSec !== null
                   ? `あと ${countdownSec} 秒でプロジェクト自動判定・開始`
                   : task
@@ -856,10 +876,14 @@ export function App() {
                       <button
                         type="button"
                         onClick={toggleQuestion}
-                        aria-label="質問を確認して回答"
+                        aria-label={isDeviceAction ? '必要なPC・デバイス操作を確認' : '質問を確認して回答'}
                         className="font-mono-data flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--alert)] text-[20px] font-bold text-[var(--alert-ink)] transition-colors hover:bg-[var(--alert-hover)]"
                       >
-                        ?
+                        {isDeviceAction ? (
+                          <MonitorSmartphone className="h-5 w-5" strokeWidth={2.2} />
+                        ) : (
+                          '?'
+                        )}
                       </button>
                     ) : row.isDone ? (
                       <button
@@ -907,10 +931,15 @@ export function App() {
                         </span>
                       </div>
 
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] text-[var(--ink-2)]">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-[var(--ink-2)]">
                         {row.projectLabel && (
                           <span className="font-mono-data rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-2)]">
                             {row.projectLabel}
+                          </span>
+                        )}
+                        {actionKindChip && (
+                          <span className="font-mono-data rounded bg-[var(--alert)] px-1.5 py-0.5 text-[11px] font-bold text-[var(--alert-ink)]">
+                            {actionKindChip}
                           </span>
                         )}
                         <span className="line-clamp-1 flex-1 text-[var(--ink-2)]">
@@ -927,8 +956,14 @@ export function App() {
                           onClick={toggleQuestion}
                           className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--alert)] px-3.5 text-[13.5px] font-semibold text-[var(--alert-ink)] transition-colors hover:bg-[var(--alert-hover)]"
                         >
-                          <span className="font-mono-data font-bold">?</span>
-                          <span>{isQuestionOpen ? '閉じる' : '答える'}</span>
+                          {isDeviceAction ? (
+                            <MonitorSmartphone className="h-4 w-4" strokeWidth={2.2} />
+                          ) : (
+                            <span className="font-mono-data font-bold">?</span>
+                          )}
+                          <span>
+                            {isQuestionOpen ? '閉じる' : isDeviceAction ? '操作を見る' : '答える'}
+                          </span>
                         </button>
                       ) : row.isDone ? (
                         <button
@@ -976,6 +1011,7 @@ export function App() {
                       replyTarget={row.questionReplyTarget}
                       projectName={row.projectLabel ?? titleText}
                       initialQuestion={agent?.extractedQuestion ?? null}
+                      initialAction={humanAction}
                       fallbackMessage={agent?.lastAssistantMessage ?? null}
                       runnerConnected={runner.connected}
                       onAnswered={() => {

@@ -4,8 +4,12 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   ACTIVE_TASK_STATUSES,
   EMPTY_ORCA_OVERVIEW,
+  hashMessageText,
   type AppSettings,
+  type HumanActionPlan,
+  type OrcaAgentSummary,
   type OrcaOverview,
+  type OrcaSessionTranscript,
   type RunTaskMode,
   type RunnerRpcMethod,
   type RunnerStatus,
@@ -17,6 +21,7 @@ import {
   type UiWsMessage,
 } from '@tododone/shared';
 import type { AppDatabase } from './db.js';
+import { analyzeHumanActionViaServer } from './llm.js';
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -36,6 +41,12 @@ const INITIAL_RUNNER_STATUS: RunnerStatus = {
   lastHeartbeatAt: null,
 };
 
+interface CachedHumanAction {
+  overviewFingerprint: string;
+  fullHash: string;
+  plan: HumanActionPlan;
+}
+
 export class RealtimeHub {
   private uiClients = new Set<WebSocket>();
   private runnerSocket: WebSocket | null = null;
@@ -46,6 +57,11 @@ export class RealtimeHub {
   private runnerWss: WebSocketServer;
   private dispatchLock = false;
   private watchTimer: ReturnType<typeof setInterval>;
+  private humanActionCache = new Map<string, CachedHumanAction>();
+  private humanActionRetryAfter = new Map<string, number>();
+  private globalLlmBackoffUntil = 0;
+  private analysisBusy = false;
+  private closed = false;
 
   constructor(
     private db: AppDatabase,
@@ -164,9 +180,233 @@ export class RealtimeHub {
     return this.orcaOverview;
   }
 
+  private getOverviewFingerprint(agent: Pick<OrcaAgentSummary, 'updatedAt' | 'lastAssistantMessage'>): string {
+    return hashMessageText(`${agent.updatedAt || 0}:${(agent.lastAssistantMessage ?? '').trim()}`);
+  }
+
+  private decorateOverviewWithHumanActions(overview: OrcaOverview): OrcaOverview {
+    let totalAttention = overview.inboxQuestions.length;
+    const projects = overview.projects.map((proj) => {
+      let projAttention = 0;
+      const worktrees = proj.worktrees.map((wt) => {
+        const agents = wt.agents.map((agent) => {
+          const fp = this.getOverviewFingerprint(agent);
+          const cached = this.humanActionCache.get(agent.orcaSessionId);
+          const matchesCache =
+            cached &&
+            (cached.overviewFingerprint === fp ||
+              cached.fullHash === hashMessageText(agent.lastAssistantMessage));
+
+          if (matchesCache && cached && agent.state !== 'working') {
+            const plan = cached.plan;
+            const needsAttention =
+              plan.needsHumanAction || agent.state === 'blocked' || agent.state === 'waiting';
+            if (needsAttention) projAttention += 1;
+            return {
+              ...agent,
+              needsAttention,
+              attentionReason: plan.needsHumanAction ? plan.headline : agent.attentionReason,
+              humanAction: plan,
+              extractedQuestion: plan.needsHumanAction
+                ? { summary: plan.summary, options: plan.options }
+                : agent.extractedQuestion,
+            };
+          }
+
+          if (agent.needsAttention) projAttention += 1;
+          return agent;
+        });
+        return { ...wt, agents };
+      });
+      totalAttention += projAttention;
+      return { ...proj, worktrees, attentionCount: projAttention };
+    });
+
+    return {
+      ...overview,
+      projects,
+      attentionCount: totalAttention,
+    };
+  }
+
   setOrcaOverview(overview: OrcaOverview): void {
-    this.orcaOverview = overview;
-    this.broadcastUi({ type: 'orca_overview', overview });
+    const decorated = this.decorateOverviewWithHumanActions(overview);
+    this.orcaOverview = decorated;
+    this.broadcastUi({ type: 'orca_overview', overview: decorated });
+    void this.scheduleHumanActionAnalysis();
+  }
+
+  enrichTranscriptWithHumanAction(transcript: OrcaSessionTranscript): OrcaSessionTranscript {
+    const cached = this.humanActionCache.get(transcript.orcaSessionId);
+    const lastAssistant = [...transcript.entries]
+      .reverse()
+      .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text);
+    const fullHash = hashMessageText(lastAssistant?.text);
+    if (cached && cached.fullHash === fullHash) {
+      return {
+        ...transcript,
+        humanAction: cached.plan,
+        extractedQuestion: cached.plan.needsHumanAction
+          ? { summary: cached.plan.summary, options: cached.plan.options }
+          : transcript.extractedQuestion,
+      };
+    }
+    if (transcript.state !== 'working' && lastAssistant?.text) {
+      void this.scheduleHumanActionAnalysis(transcript.orcaSessionId);
+    }
+    return transcript;
+  }
+
+  async analyzeSessionHumanAction(sessionId: string, force = false): Promise<HumanActionPlan | null> {
+    if (force) {
+      this.humanActionCache.delete(sessionId);
+      this.humanActionRetryAfter.delete(sessionId);
+      this.globalLlmBackoffUntil = 0;
+    }
+
+    const transcript = await this.callRunnerRpc<OrcaSessionTranscript>(
+      'orca_read_session',
+      { sessionId, limit: 8 },
+      25_000,
+    );
+    const lastAssistant = [...transcript.entries]
+      .reverse()
+      .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text?.trim());
+    if (!lastAssistant?.text?.trim()) {
+      return null;
+    }
+
+    const lastUser = [...transcript.entries]
+      .reverse()
+      .find((e) => e.kind === 'message' && e.role === 'user' && e.text?.trim());
+
+    const fullHash = hashMessageText(lastAssistant.text);
+    const existingAgent = this.findAgentInOverview(sessionId);
+    const overviewFingerprint = existingAgent
+      ? this.getOverviewFingerprint(existingAgent)
+      : fullHash;
+
+    const cached = this.humanActionCache.get(sessionId);
+    if (!force && cached && cached.fullHash === fullHash) {
+      cached.overviewFingerprint = overviewFingerprint;
+      return cached.plan;
+    }
+
+    const settings = this.db.getSettings();
+    const input = {
+      projectName: transcript.repo || existingAgent?.repo || 'プロジェクト',
+      sessionTitle: transcript.title || existingAgent?.title || null,
+      assistantMessage: lastAssistant.text,
+      recentUserMessage: lastUser?.text ?? null,
+      messageHash: fullHash,
+    };
+
+    let result: { plan: HumanActionPlan; model: string };
+    if (settings.llmExecutionNode === 'server') {
+      result = await analyzeHumanActionViaServer(settings, input);
+    } else {
+      result = await this.callRunnerRpc<{ plan: HumanActionPlan; model: string }>(
+        'llm_analyze_human_action',
+        { settings, ...input },
+        95_000,
+      );
+    }
+
+    this.humanActionCache.set(sessionId, {
+      overviewFingerprint,
+      fullHash,
+      plan: result.plan,
+    });
+    this.humanActionRetryAfter.delete(sessionId);
+
+    this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
+    this.broadcastUi({ type: 'orca_overview', overview: this.orcaOverview });
+    return result.plan;
+  }
+
+  private findAgentInOverview(sessionId: string): OrcaAgentSummary | null {
+    for (const proj of this.orcaOverview.projects) {
+      for (const wt of proj.worktrees) {
+        for (const agent of wt.agents) {
+          if (agent.orcaSessionId === sessionId) return agent;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async scheduleHumanActionAnalysis(prioritySessionId?: string): Promise<void> {
+    if (this.closed || this.analysisBusy || !this.isRunnerConnected()) return;
+    if (this.runnerStatus.activeTaskId) return;
+    const now = Date.now();
+    if (now < this.globalLlmBackoffUntil) return;
+
+    const linkedTaskSessions = new Set(
+      this.db
+        .listTasks()
+        .map((t) => t.orcaSessionId)
+        .filter((id): id is string => Boolean(id)),
+    );
+
+    const candidates: Array<{ agent: OrcaAgentSummary; fingerprint: string; priority: number }> = [];
+    for (const proj of this.orcaOverview.projects) {
+      if (proj.name === '~' && proj.totalAgentCount === 0) continue;
+      for (const wt of proj.worktrees) {
+        for (const agent of wt.agents) {
+          if (agent.state === 'working') continue;
+          if (!agent.lastAssistantMessage || !agent.lastAssistantMessage.trim()) continue;
+          const isPriority = agent.orcaSessionId === prioritySessionId;
+          const isRelevant =
+            isPriority ||
+            agent.needsAttention ||
+            agent.unread ||
+            linkedTaskSessions.has(agent.orcaSessionId) ||
+            now - (agent.updatedAt || 0) < 12 * 3600_000;
+          if (!isRelevant) continue;
+
+          const fingerprint = this.getOverviewFingerprint(agent);
+          const cached = this.humanActionCache.get(agent.orcaSessionId);
+          if (cached && cached.overviewFingerprint === fingerprint) continue;
+
+          const retryAt = this.humanActionRetryAfter.get(agent.orcaSessionId) ?? 0;
+          if (!isPriority && now < retryAt) continue;
+
+          candidates.push({
+            agent,
+            fingerprint,
+            priority: isPriority ? 0 : agent.needsAttention ? 1 : 2,
+          });
+        }
+      }
+    }
+
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return (b.agent.updatedAt || 0) - (a.agent.updatedAt || 0);
+    });
+
+    this.analysisBusy = true;
+    try {
+      const target = candidates[0];
+      try {
+        await this.analyzeSessionHumanAction(target.agent.orcaSessionId, false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[hub] Human action LLM analysis skipped for ${target.agent.orcaSessionId}: ${msg}`);
+        this.humanActionRetryAfter.set(target.agent.orcaSessionId, Date.now() + 90_000);
+        if (/モデルが見つかりません|fetch failed|ECONNREFUSED|タイムアウト|接続できません/i.test(msg)) {
+          this.globalLlmBackoffUntil = Date.now() + 60_000;
+        }
+      }
+    } finally {
+      this.analysisBusy = false;
+    }
+
+    // Continue with next pending candidate if any remain and no backoff triggered
+    if (!this.closed && candidates.length > 1 && Date.now() >= this.globalLlmBackoffUntil) {
+      setTimeout(() => void this.scheduleHumanActionAnalysis(), 500);
+    }
   }
 
   isRunnerConnected(): boolean {
@@ -200,6 +440,9 @@ export class RealtimeHub {
 
   emitSettingsUpdated(settings: AppSettings): void {
     this.broadcastUi({ type: 'settings_updated', settings });
+    this.globalLlmBackoffUntil = 0;
+    this.humanActionRetryAfter.clear();
+    void this.scheduleHumanActionAnalysis();
   }
 
   private sendJson(ws: WebSocket, msg: unknown): void {
@@ -455,6 +698,7 @@ export class RealtimeHub {
   }
 
   close(): void {
+    this.closed = true;
     clearInterval(this.watchTimer);
     this.rejectAllPendingRpcs('サーバー終了');
     this.uiWss.close();

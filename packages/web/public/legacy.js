@@ -61,6 +61,8 @@
     expandedQuestionKey: null,
     transcriptCache: {},
     transcriptLoading: {},
+    analyzingSession: {},
+    checkedSteps: {},
     replyDrafts: {},
     sendingKey: null,
     showIdleProjects: false,
@@ -473,12 +475,30 @@
     }
   }
 
+  var ACTION_KIND_LABEL = {
+    device_action: 'PC・デバイス操作',
+    question: '質問への回答',
+    approval: '実行の確認・許可',
+    review: '仕上がり確認',
+    none: '確認事項'
+  };
+
+  function pickHumanAction(row, cached) {
+    var fromCached = cached && cached.humanAction ? cached.humanAction : null;
+    var fromAgent = row && row.agent && row.agent.humanAction ? row.agent.humanAction : null;
+    if (fromCached && fromCached.source === 'llm') return fromCached;
+    if (fromAgent && fromAgent.source === 'llm') return fromAgent;
+    return fromCached || fromAgent || null;
+  }
+
   // --- Render Board ---
   function renderQuestionDrawerHtml(row) {
     var sessionId = row.questionSessionId;
     var projectName = row.projectLabel || 'Orca';
     var cached = sessionId ? state.transcriptCache[sessionId] : null;
     var loading = sessionId ? Boolean(state.transcriptLoading[sessionId]) : false;
+    var analyzing = sessionId ? Boolean(state.analyzingSession[sessionId]) : false;
+    var actionPlan = pickHumanAction(row, cached);
     var effectiveQ = (cached && cached.extractedQuestion) || (row.agent && row.agent.extractedQuestion) || null;
     var fallbackText = '';
     if (cached && cached.entries && cached.entries.length > 0) {
@@ -497,19 +517,39 @@
       fallbackText = row.task.lastError;
     }
 
+    var actionKind = (actionPlan && actionPlan.kind) || 'question';
+    var isDeviceAction = actionKind === 'device_action';
+    var steps = actionPlan && actionPlan.steps ? actionPlan.steps : [];
+    var headline = (actionPlan && actionPlan.headline) || '';
     var summary =
+      (actionPlan && actionPlan.summary) ||
       (effectiveQ && effectiveQ.summary) ||
       truncate(fallbackText, 240) ||
       '確認・選択が必要です';
 
     var options =
-      effectiveQ && effectiveQ.options && effectiveQ.options.length > 0
-        ? effectiveQ.options
-        : [
-            { label: 'はい、そのまま進めて', value: 'はい、その内容で進めてください。', recommended: true },
-            { label: 'おすすめ案にお任せ', value: 'おすすめ案で進めてください。', recommended: false },
-            { label: 'もう少し詳しく教えて', value: '選択肢と違いをもう少し簡潔に教えてください。', recommended: false }
-          ];
+      actionPlan && actionPlan.options && actionPlan.options.length > 0
+        ? actionPlan.options
+        : effectiveQ && effectiveQ.options && effectiveQ.options.length > 0
+          ? effectiveQ.options
+          : isDeviceAction
+            ? [
+                {
+                  label: '操作を完了した・次へ進めて',
+                  value: '案内されたPC・デバイスの操作を完了しました。続けてください。',
+                  recommended: true
+                },
+                {
+                  label: 'うまくいかなかった・別案を教えて',
+                  value: '操作を試しましたがうまくいきませんでした。確認ポイントか別案を教えてください。',
+                  recommended: false
+                }
+              ]
+            : [
+                { label: 'はい、そのまま進めて', value: 'はい、その内容で進めてください。', recommended: true },
+                { label: 'おすすめ案にお任せ', value: 'おすすめ案で進めてください。', recommended: false },
+                { label: 'もう少し詳しく教えて', value: '選択肢と違いをもう少し簡潔に教えてください。', recommended: false }
+              ];
 
     var sending = state.sendingKey === row.key;
     var disabledAttr = sending || !state.runner.connected ? ' disabled="disabled"' : '';
@@ -519,9 +559,23 @@
     html.push('<div class="q-drawer">');
     html.push('<div class="q-drawer-head">');
     html.push(
-      '<div class="q-drawer-label"><span class="q-badge-sm mono">?</span>' +
+      '<div class="q-drawer-label"><span class="q-badge-sm mono">' +
+        (isDeviceAction ? '⚡' : '?') +
+        '</span>' +
+        escapeHtml(ACTION_KIND_LABEL[actionKind] || '確認事項') +
+        ' · ' +
         escapeHtml(projectName) +
-        ' からの質問' +
+        (actionPlan && actionPlan.source === 'llm'
+          ? '<span class="llm-tag mono">ローカルLLM整理</span>'
+          : sessionId
+            ? '<button type="button" class="llm-analyze-btn mono" data-action="analyze-session" data-session-id="' +
+              escapeHtml(sessionId) +
+              '"' +
+              (analyzing || !state.runner.connected ? ' disabled="disabled"' : '') +
+              '>' +
+              (analyzing ? 'LLM解析中...' : 'LLMで整理') +
+              '</button>'
+            : '') +
         (loading ? '（読込中...）' : '') +
         '</div>'
     );
@@ -531,7 +585,43 @@
         '" aria-label="閉じる">✕</button>'
     );
     html.push('</div>');
+
+    if (headline) {
+      html.push('<p class="q-headline">' + escapeHtml(headline) + '</p>');
+    }
     html.push('<p class="q-summary">' + escapeHtml(summary) + '</p>');
+
+    if (steps.length > 0) {
+      html.push('<div class="steps-box">');
+      html.push('<div class="steps-head">人間側で行う操作（タップでチェック）</div>');
+      for (var sIdx = 0; sIdx < steps.length; sIdx++) {
+        var st = steps[sIdx];
+        var stepKey = row.key + ':' + sIdx;
+        var checked = Boolean(state.checkedSteps[stepKey]);
+        html.push(
+          '<button type="button" class="step-btn' +
+            (checked ? ' is-checked' : '') +
+            '" data-action="toggle-step" data-step-key="' +
+            escapeHtml(stepKey) +
+            '">'
+        );
+        html.push('<span class="step-num mono">' + (checked ? '✓' : sIdx + 1) + '</span>');
+        html.push('<span>');
+        if (st.target) {
+          html.push('<span class="step-target mono">' + escapeHtml(st.target) + '</span>');
+        }
+        html.push(
+          '<span class="step-text' +
+            (checked ? ' is-checked' : '') +
+            '">' +
+            escapeHtml(st.instruction) +
+            '</span>'
+        );
+        html.push('</span>');
+        html.push('</button>');
+      }
+      html.push('</div>');
+    }
 
     for (var j = 0; j < options.length; j++) {
       var opt = options[j];
@@ -633,7 +723,7 @@
     html.push('<div class="filter-pills">');
     var filters = [
       { id: 'all', label: 'すべて', count: data.counts.all },
-      { id: 'question', label: '? 質問', count: data.counts.question, alert: data.counts.question > 0 },
+      { id: 'question', label: '? 要対応', count: data.counts.question, alert: data.counts.question > 0 },
       { id: 'active', label: '進行中', count: data.counts.active },
       { id: 'done', label: 'Done', count: data.counts.done }
     ];
@@ -698,8 +788,28 @@
             ? row.agent.title || row.projectLabel || 'Orca セッション'
             : '項目';
 
+        var humanAction = row.agent && row.agent.humanAction ? row.agent.humanAction : null;
+        var isDeviceAction = Boolean(
+          row.hasQuestion && humanAction && humanAction.needsHumanAction && humanAction.kind === 'device_action'
+        );
+        var actionChip =
+          row.hasQuestion && humanAction && humanAction.needsHumanAction
+            ? humanAction.kind === 'device_action'
+              ? 'PC・操作'
+              : humanAction.kind === 'approval'
+                ? '承認待ち'
+                : humanAction.kind === 'review'
+                  ? '確認'
+                  : '質問'
+            : '';
+
         var subText = '';
-        if (row.hasQuestion && row.agent && row.agent.lastAssistantMessage) {
+        if (row.hasQuestion && humanAction && humanAction.needsHumanAction) {
+          subText =
+            humanAction.steps && humanAction.steps.length > 0
+              ? humanAction.headline + '（手順 ' + humanAction.steps.length + '件）'
+              : truncate(humanAction.headline + ' — ' + humanAction.summary, 92);
+        } else if (row.hasQuestion && row.agent && row.agent.lastAssistantMessage) {
           subText = truncate(row.agent.lastAssistantMessage, 90);
         } else if (row.task) {
           if (row.task.lastError) {
@@ -720,7 +830,7 @@
 
         if (row.hasQuestion) {
           iconCls += ' is-question';
-          iconText = '?';
+          iconText = isDeviceAction ? '⚡' : '?';
         } else if (row.isDone) {
           iconCls += ' is-done';
           iconText = '✓';
@@ -769,10 +879,13 @@
             '">'
         );
         html.push('<div class="row-title">' + escapeHtml(title) + '</div>');
-        if (row.projectLabel || subText) {
+        if (row.projectLabel || actionChip || subText) {
           html.push('<div class="row-meta">');
           if (row.projectLabel) {
             html.push('<span class="proj-tag mono">' + escapeHtml(row.projectLabel) + '</span>');
+          }
+          if (actionChip) {
+            html.push('<span class="action-chip mono">' + escapeHtml(actionChip) + '</span>');
           }
           if (subText) {
             html.push('<span>' + escapeHtml(subText) + '</span>');
@@ -786,7 +899,9 @@
             '<button type="button" class="row-action-btn" data-action="toggle-question" data-key="' +
               escapeHtml(row.key) +
               '">' +
-              (isExpanded ? '? 閉じる' : '? 答える') +
+              (isExpanded
+                ? (isDeviceAction ? '⚡ 閉じる' : '? 閉じる')
+                : (isDeviceAction ? '⚡ 操作を見る' : '? 答える')) +
               '</button>'
           );
         } else {
@@ -1494,6 +1609,35 @@
       } else if (action === 'toggle-idle') {
         state.showIdleProjects = !state.showIdleProjects;
         renderBoard(true);
+      } else if (action === 'toggle-step') {
+        var stepKey = btn.getAttribute('data-step-key');
+        if (stepKey) {
+          state.checkedSteps[stepKey] = !state.checkedSteps[stepKey];
+          renderBoard(true);
+        }
+      } else if (action === 'analyze-session') {
+        var aSid = btn.getAttribute('data-session-id');
+        if (!aSid || state.analyzingSession[aSid]) return;
+        state.analyzingSession[aSid] = true;
+        renderBoard(true);
+        apiRequest(
+          'POST',
+          '/api/orca/sessions/' + encodeURIComponent(aSid) + '/analyze',
+          {},
+          function (err, res) {
+            state.analyzingSession[aSid] = false;
+            if (err) {
+              showToast(err.message, true);
+            } else if (res && res.humanAction) {
+              if (!state.transcriptCache[aSid]) {
+                state.transcriptCache[aSid] = { entries: [] };
+              }
+              state.transcriptCache[aSid].humanAction = res.humanAction;
+              showToast('ローカルLLMで必要なアクションを整理しました', false);
+            }
+            renderBoard(true);
+          }
+        );
       } else if (action === 'toggle-question') {
         var key = btn.getAttribute('data-key');
         if (state.expandedQuestionKey === key) {

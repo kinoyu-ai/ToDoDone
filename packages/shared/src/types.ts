@@ -247,6 +247,26 @@ export interface ExtractedQuestion {
   options: ExtractedQuestionOption[];
 }
 
+export type HumanActionKind = 'none' | 'question' | 'device_action' | 'approval' | 'review';
+
+export interface HumanActionStep {
+  target?: string;
+  instruction: string;
+}
+
+export interface HumanActionPlan {
+  needsHumanAction: boolean;
+  kind: HumanActionKind;
+  headline: string;
+  summary: string;
+  steps: HumanActionStep[];
+  options: ExtractedQuestionOption[];
+  source: 'llm' | 'heuristic';
+  model?: string;
+  messageHash: string;
+  analyzedAt: string;
+}
+
 export interface OrcaAgentSummary {
   orcaSessionId: string;
   kind: 'chat' | 'terminal';
@@ -264,6 +284,7 @@ export interface OrcaAgentSummary {
   needsAttention: boolean;
   attentionReason: string | null;
   extractedQuestion?: ExtractedQuestion | null;
+  humanAction?: HumanActionPlan | null;
   unread: boolean;
   updatedAt: number;
 }
@@ -338,6 +359,7 @@ export interface OrcaSessionTranscript {
   replyTarget: string | null;
   canReply: boolean;
   extractedQuestion?: ExtractedQuestion | null;
+  humanAction?: HumanActionPlan | null;
   entries: OrcaTranscriptEntry[];
   limited: boolean;
   updatedAt: number | null;
@@ -375,6 +397,7 @@ export type RunnerRpcMethod =
   | 'llm_models'
   | 'llm_test'
   | 'llm_generate_spec'
+  | 'llm_analyze_human_action'
   | 'orca_refresh'
   | 'orca_overview'
   | 'orca_read_session'

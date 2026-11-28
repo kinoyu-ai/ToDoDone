@@ -460,19 +460,26 @@ export function createAppServer(options: ServerOptions = {}) {
         return;
       }
 
-      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply))?$/);
+      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze))?$/);
       if (orcaSessionMatch) {
         const sessionId = decodeURIComponent(orcaSessionMatch[1]);
         const action = orcaSessionMatch[2];
 
         if (!action && method === 'GET') {
           const limit = Number(url.searchParams.get('limit') || 40);
-          const transcript = await hub.callRunnerRpc<OrcaSessionTranscript>(
+          const rawTranscript = await hub.callRunnerRpc<OrcaSessionTranscript>(
             'orca_read_session',
             { sessionId, limit },
             25_000,
           );
+          const transcript = hub.enrichTranscriptWithHumanAction(rawTranscript);
           sendJson(res, 200, { transcript });
+          return;
+        }
+
+        if (action === 'analyze' && method === 'POST') {
+          const plan = await hub.analyzeSessionHumanAction(sessionId, true);
+          sendJson(res, 200, { humanAction: plan });
           return;
         }
 

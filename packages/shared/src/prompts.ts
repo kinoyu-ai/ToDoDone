@@ -2,6 +2,9 @@ import type {
   CriterionEvaluation,
   ExtractedQuestion,
   ExtractedQuestionOption,
+  HumanActionKind,
+  HumanActionPlan,
+  HumanActionStep,
   OrcaOverview,
   SpecDocument,
   SpecFeedback,
@@ -709,4 +712,313 @@ export function extractQuestionFromMessage(rawText: string | null | undefined): 
     summary,
     options: uniqueOptions,
   };
+}
+
+/**
+ * Lightweight deterministic hash safe in both Node and browser environments.
+ */
+export function hashMessageText(text: string | null | undefined): string {
+  const s = (text ?? '').trim();
+  let h1 = 0xdeadbeef ^ s.length;
+  let h2 = 0x41c6ce57 ^ s.length;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export interface HumanActionAnalysisInput {
+  projectName: string;
+  sessionTitle?: string | null;
+  assistantMessage: string;
+  recentUserMessage?: string | null;
+}
+
+/**
+ * Local LLM System Prompt: inspect an Orca agent reply and extract concrete
+ * human-side actions (answering questions, PC/device/physical steps, approvals).
+ * Strictly plain, non-technical Japanese.
+ */
+export function buildHumanActionAnalysisSystemPrompt(): string {
+  return [
+    'あなたは「AIエージェント（Orca）からの返答を読み取り、人間側で必要なアクションを分かりやすく整理するアシスタント」です。',
+    '依頼者は iPad の一覧画面を見て、今自分が何をすればよいか（質問への回答・選択、または PC / スマホ / iPad / 実機 / ドローン / ブラウザなどの操作）を一目で把握し、ワンタップで返答したいと考えています。',
+    '',
+    '【分類 (`kind`) の基準】',
+    '- `"device_action"`: 人間が PC・スマホ・iPad・実機・ドローン・USB機器・Wi-Fi・ブラウザ画面・アプリ・設定などを操作する必要がある場合（例: 電源を入れる、Wi-Fiを繋ぐ、アプリを開く、ボタンを押す、画面を確認して試す、許可をクリックする、インストールする、再起動する）。質問と操作の両方がある場合も、操作が必要なら `"device_action"` を優先してください。',
+    '- `"question"`: 方針・見た目・機能・優先順位・仕様などについて、人間に質問・選択・回答を求めている場合。',
+    '- `"approval"`: デプロイ・削除・課金・設定変更・自動起動登録・次工程の実行など、人間からの許可・GOサインを待っている場合。',
+    '- `"review"`: 完成した画面や動作を人間に確認・フィードバックしてほしい場合。',
+    '- `"none"`: 単なる経過報告・待機報告・完了報告のみで、今すぐ人間が操作や回答をする必要がない場合。',
+    '',
+    '【重要な表現ルール】',
+    '- 技術的な専門用語・コード・ファイルパス・コマンド羅列は避け、人間がそのまま動ける平易な日本語で書いてください。',
+    '- `headline` は一覧画面のバッジ横にそのまま表示する短い見出し（24文字以内・体言止めまたは簡潔な指示）。',
+    '- `summary` は人間が何をしてほしいか／何を答えてほしいかを1〜2文で簡潔に要約。',
+    '- `steps` は PC や実機・ブラウザなどでの具体的な操作手順がある場合のみ 1〜5 個に分解して書く（質問のみや不要なら空配列 `[]`）。各要素の `target` には操作対象（例: `"PC"`, `"Tello本体"`, `"iPad"`, `"ブラウザ"`, `"スマホ"`, `"実機"` など短い名詞）を入れる。',
+    '- `options` は iPad からワンタップで Orca へ返せる回答ボタンを 2〜4 個作る。`device_action` の場合は必ず1つ目（`"recommended": true`）に「操作完了した・次へ進めて」系のボタンを入れる。`none` の場合は `[]`。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一の JSON オブジェクトで出力してください（前置き・解説不要）。',
+    '{',
+    '  "needsHumanAction": true または false,',
+    '  "kind": "device_action" | "question" | "approval" | "review" | "none",',
+    '  "headline": "短い見出し（24文字以内）",',
+    '  "summary": "人間向けの分かりやすい説明（1〜2文）",',
+    '  "steps": [',
+    '    { "target": "PC", "instruction": "具体的な操作内容" }',
+    '  ],',
+    '  "options": [',
+    '    { "label": "タップ用ボタン文言（短め）", "value": "Orcaに送信する自然な返答文", "recommended": true }',
+    '  ]',
+    '}',
+  ].join('\n');
+}
+
+export function buildHumanActionAnalysisUserPrompt(input: HumanActionAnalysisInput): string {
+  const lines = [
+    `プロジェクト名: ${input.projectName || '未分類'}`,
+    input.sessionTitle ? `セッション題名: ${input.sessionTitle}` : '',
+    input.recentUserMessage
+      ? `\n## 直前の依頼者の発言（参考）\n${input.recentUserMessage.slice(0, 600)}`
+      : '',
+    '\n## Orcaエージェントからの最新の返答',
+    input.assistantMessage.slice(0, 3500),
+    '',
+    '上記の返答を読み取り、人間側で今必要なアクション（質問への回答・選択、またはPC/デバイス/実機の操作）があるかどうかを JSON で整理してください。',
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+const VALID_HUMAN_ACTION_KINDS = new Set<HumanActionKind>([
+  'none',
+  'question',
+  'device_action',
+  'approval',
+  'review',
+]);
+
+export function normalizeHumanActionPlan(
+  raw: Partial<HumanActionPlan> & Record<string, unknown>,
+  messageHash: string,
+  fallbackMessage?: string,
+  model?: string,
+  source: 'llm' | 'heuristic' = 'llm',
+): HumanActionPlan {
+  const rawKind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
+  let kind: HumanActionKind = VALID_HUMAN_ACTION_KINDS.has(rawKind as HumanActionKind)
+    ? (rawKind as HumanActionKind)
+    : 'none';
+
+  const rawSteps: unknown[] = Array.isArray(raw.steps) ? raw.steps : [];
+  const steps: HumanActionStep[] = [];
+  for (const item of rawSteps) {
+    if (typeof item === 'string' && item.trim()) {
+      steps.push({ instruction: item.trim().slice(0, 140) });
+    } else if (item && typeof item === 'object') {
+      const obj = item as { target?: unknown; instruction?: unknown; step?: unknown; text?: unknown };
+      const instr = String(obj.instruction ?? obj.step ?? obj.text ?? '').trim();
+      if (!instr) continue;
+      const target = typeof obj.target === 'string' && obj.target.trim() ? obj.target.trim().slice(0, 20) : undefined;
+      steps.push(target ? { target, instruction: instr.slice(0, 140) } : { instruction: instr.slice(0, 140) });
+    }
+    if (steps.length >= 5) break;
+  }
+
+  let needsHumanAction = typeof raw.needsHumanAction === 'boolean' ? raw.needsHumanAction : kind !== 'none';
+  if (steps.length > 0 && kind === 'none') {
+    kind = 'device_action';
+    needsHumanAction = true;
+  }
+  if (!needsHumanAction) {
+    kind = 'none';
+  } else if (kind === 'none') {
+    kind = steps.length > 0 ? 'device_action' : 'question';
+  }
+
+  const rawOpts = Array.isArray(raw.options) ? raw.options : [];
+  const options: ExtractedQuestionOption[] = [];
+  const seenLabels = new Set<string>();
+  for (const item of rawOpts) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as { label?: unknown; value?: unknown; recommended?: unknown };
+    const label = String(obj.label ?? '').trim().slice(0, 48);
+    const value = String(obj.value ?? label).trim().slice(0, 200);
+    if (!label || seenLabels.has(label)) continue;
+    seenLabels.add(label);
+    options.push({
+      label,
+      value: value || label,
+      recommended: Boolean(obj.recommended),
+    });
+    if (options.length >= 4) break;
+  }
+
+  if (needsHumanAction && options.length === 0) {
+    if (kind === 'device_action') {
+      options.push(
+        { label: '操作を完了した・次へ進めて', value: '案内されたPC・デバイスの操作を完了しました。続けてください。', recommended: true },
+        { label: 'うまくいかなかった・別案を教えて', value: '操作を試しましたがうまくいきませんでした。確認ポイントか別案を教えてください。' },
+        { label: '今は手元にないので後でやる', value: 'この操作は後で行います。今のうちに他の準備を進められますか？' },
+      );
+    } else if (kind === 'approval') {
+      options.push(
+        { label: 'はい、進めてOK', value: 'はい、そのまま進めてください。', recommended: true },
+        { label: '今は止めておく', value: '今は実行せず、このまま保留にしてください。' },
+      );
+    } else {
+      options.push(
+        { label: 'はい、そのまま進めて', value: 'はい、その内容で進めてください。', recommended: true },
+        { label: 'おすすめ案にお任せ', value: 'おすすめ案で進めてください。' },
+      );
+    }
+  } else if (needsHumanAction && options.length > 0 && !options.some((o) => o.recommended)) {
+    options[0].recommended = true;
+  }
+
+  const defaultHeadline =
+    kind === 'device_action'
+      ? 'PC・デバイスの操作が必要'
+      : kind === 'approval'
+        ? '実行の許可待ち'
+        : kind === 'review'
+          ? '仕上がりを確認してください'
+          : kind === 'question'
+            ? '質問への回答が必要'
+            : '対応不要';
+
+  const headline = (typeof raw.headline === 'string' && raw.headline.trim()
+    ? raw.headline.trim()
+    : defaultHeadline
+  ).slice(0, 40);
+
+  const fallbackClean = (fallbackMessage ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const summary = (typeof raw.summary === 'string' && raw.summary.trim()
+    ? raw.summary.trim()
+    : needsHumanAction
+      ? fallbackClean || defaultHeadline
+      : '現在、人間側で必要な操作や回答はありません。'
+  ).slice(0, 260);
+
+  return {
+    needsHumanAction,
+    kind,
+    headline,
+    summary,
+    steps: needsHumanAction ? steps : [],
+    options: needsHumanAction ? options : [],
+    source,
+    model,
+    messageHash,
+    analyzedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Fast heuristic fallback before/without local LLM:
+ * detects PC/device/physical instructions as well as questions and approvals.
+ */
+export function extractHumanActionHeuristic(
+  rawText: string | null | undefined,
+  messageHash?: string,
+): HumanActionPlan | null {
+  if (!rawText || !rawText.trim()) return null;
+  const hash = messageHash || hashMessageText(rawText);
+  const text = rawText.trim();
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const cleanMd = (s: string) =>
+    s
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/^#+\s*/, '')
+      .replace(/^[-*•]\s*/, '')
+      .replace(/^\d+[.)．、]\s*/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const deviceActionRegex =
+    /(?:電源を入れ|電源をオン|Wi-?Fi|USB|ケーブル|接続して|繋いで|つないで|再起動して|再起動し|インストールして|ホーム画面に追加|ブラウザで開|Safariで開|クリックして|タップして|許可して|設定を開|起動して|実行して(?:ください|みて)|試して(?:ください|みて)|操作して)/i;
+  const approvalRegex =
+    /(?:進めて(?:よい|いい)ですか|実行しても(?:よい|いい)ですか|よろしいですか|デプロイしても|削除しても|登録しても)/;
+
+  const tailLines = lines.slice(-28);
+  const steps: HumanActionStep[] = [];
+  for (const line of tailLines) {
+    if (!deviceActionRegex.test(line)) continue;
+    const cleaned = cleanMd(line);
+    if (cleaned.length < 4) continue;
+    let target: string | undefined;
+    if (/iPad|iPhone|スマホ/i.test(cleaned)) target = 'iPad / スマホ';
+    else if (/Safari|ブラウザ|URL|http/i.test(cleaned)) target = 'ブラウザ';
+    else if (/Windows|PC|Mac|パソコン/i.test(cleaned)) target = 'PC';
+    else if (/Tello|ドローン/i.test(cleaned)) target = 'Tello本体';
+    else if (/Wi-?Fi|USB|ケーブル|タスク|インストール|再起動/i.test(cleaned)) target = 'PC';
+    steps.push(target ? { target, instruction: cleaned.slice(0, 140) } : { instruction: cleaned.slice(0, 140) });
+    if (steps.length >= 4) break;
+  }
+
+  const question = extractQuestionFromMessage(text);
+
+  if (steps.length > 0) {
+    return normalizeHumanActionPlan(
+      {
+        needsHumanAction: true,
+        kind: 'device_action',
+        headline: steps[0].target ? `${steps[0].target}での操作が必要` : 'PC・デバイスの操作が必要',
+        summary: question?.summary || steps[0].instruction,
+        steps,
+        options:
+          question && question.options.length >= 2
+            ? question.options
+            : [
+                {
+                  label: '操作を完了した・次へ進めて',
+                  value: '案内されたPC・デバイスの操作を完了しました。続けてください。',
+                  recommended: true,
+                },
+                {
+                  label: 'うまくいかなかった・別案を教えて',
+                  value: '操作を試しましたがうまくいきませんでした。確認ポイントか別案を教えてください。',
+                },
+                {
+                  label: '今は後でやる',
+                  value: 'この操作は後で行います。今のうちに他の準備を進められますか？',
+                },
+              ],
+      },
+      hash,
+      text,
+      undefined,
+      'heuristic',
+    );
+  }
+
+  if (question) {
+    const isApproval = approvalRegex.test(question.summary);
+    return normalizeHumanActionPlan(
+      {
+        needsHumanAction: true,
+        kind: isApproval ? 'approval' : 'question',
+        headline: isApproval ? '実行の確認・許可待ち' : '質問への回答が必要',
+        summary: question.summary,
+        steps: [],
+        options: question.options,
+      },
+      hash,
+      text,
+      undefined,
+      'heuristic',
+    );
+  }
+
+  return null;
 }

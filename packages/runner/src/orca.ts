@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  extractHumanActionHeuristic,
   extractQuestionFromMessage,
+  hashMessageText,
   type InstalledAgentInfo,
   type OrcaAgentSummary,
   type OrcaInboxQuestion,
@@ -747,6 +749,16 @@ export async function getOrcaOverview(): Promise<OrcaOverview> {
       attentionReason = '質問・確認事項あり';
     }
 
+    const heuristicAction =
+      params.state !== 'working'
+        ? extractHumanActionHeuristic(params.lastAssistantMessage, hashMessageText(params.lastAssistantMessage))
+        : null;
+
+    if (!needsAttention && heuristicAction?.needsHumanAction) {
+      needsAttention = true;
+      attentionReason = heuristicAction.headline;
+    }
+
     const extractedQuestion = needsAttention
       ? extractQuestionFromMessage(params.lastAssistantMessage)
       : null;
@@ -768,6 +780,7 @@ export async function getOrcaOverview(): Promise<OrcaOverview> {
       needsAttention,
       attentionReason,
       extractedQuestion,
+      humanAction: heuristicAction,
       unread: params.unread,
       updatedAt: params.updatedAt,
     };
@@ -1014,6 +1027,10 @@ export async function readOrcaSessionTranscript(
     .reverse()
     .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text);
   const extractedQuestion = extractQuestionFromMessage(lastAssistantEntry?.text);
+  const humanAction = extractHumanActionHeuristic(
+    lastAssistantEntry?.text,
+    hashMessageText(lastAssistantEntry?.text),
+  );
 
   return {
     orcaSessionId: cleanId,
@@ -1027,6 +1044,7 @@ export async function readOrcaSessionTranscript(
     replyTarget,
     canReply: Boolean(replyTarget),
     extractedQuestion,
+    humanAction,
     entries,
     limited: Boolean(readRes.result?.limited),
     updatedAt: place?.updatedAt ?? null,

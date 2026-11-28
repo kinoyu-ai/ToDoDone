@@ -1,4 +1,6 @@
 import {
+  buildHumanActionAnalysisSystemPrompt,
+  buildHumanActionAnalysisUserPrompt,
   buildMemoUpdateSystemPrompt,
   buildMemoUpdateUserPrompt,
   buildSpecReviewSystemPrompt,
@@ -8,11 +10,15 @@ import {
   buildTriageSystemPrompt,
   buildTriageUserPrompt,
   extractJsonObject,
+  hashMessageText,
+  normalizeHumanActionPlan,
   normalizeSpecDocument,
   normalizeSpecFeedback,
   normalizeTriageDecision,
   renderSpecMarkdown,
   type AppSettings,
+  type HumanActionAnalysisInput,
+  type HumanActionPlan,
   type LlmModelInfo,
   type LlmTestResult,
   type OrcaOverview,
@@ -312,4 +318,24 @@ export async function extractMemoUpdateFeedbackWithLocalLlm(
     specFeedback,
     model,
   };
+}
+
+export async function analyzeHumanActionWithLocalLlm(
+  settings: AppSettings,
+  input: HumanActionAnalysisInput & { messageHash?: string },
+  hubProxy?: HubLlmProxy,
+): Promise<{ plan: HumanActionPlan; model: string }> {
+  const hash = input.messageHash || hashMessageText(input.assistantMessage);
+  const { model, content } = await callLocalLlm(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.25) },
+    [
+      { role: 'system', content: buildHumanActionAnalysisSystemPrompt() },
+      { role: 'user', content: buildHumanActionAnalysisUserPrompt(input) },
+    ],
+    90_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<Partial<HumanActionPlan> & Record<string, unknown>>(content);
+  const plan = normalizeHumanActionPlan(parsed, hash, input.assistantMessage, model, 'llm');
+  return { plan, model };
 }
