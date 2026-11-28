@@ -359,7 +359,8 @@ html.theme-dark .filter-pill.is-active {
   color: #0b0d10;
 }
 
-.filter-pill.is-alert {
+.filter-pill.is-alert,
+html.theme-dark .filter-pill.is-alert {
   background-color: #ffd400;
   border-color: #e5b800;
   color: #0b0d10;
@@ -458,7 +459,8 @@ html.theme-dark .row-icon-btn {
   color: #a5aebc;
 }
 
-.row-icon-btn.is-question {
+.row-icon-btn.is-question,
+html.theme-dark .row-icon-btn.is-question {
   border-color: #e5b800;
   background-color: #ffd400;
   color: #0b0d10;
@@ -494,6 +496,12 @@ html.theme-dark .row-icon-btn.is-active {
   border-color: #fca5a5;
   background-color: #fee2e2;
   color: #b91c1c;
+}
+
+html.theme-dark .row-icon-btn.is-error {
+  border-color: #991b1b;
+  background-color: #3b1111;
+  color: #fca5a5;
 }
 
 .row-body-btn {

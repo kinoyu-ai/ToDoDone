@@ -76,6 +76,8 @@
   var ws = null;
   var wsReconnectTimer = null;
   var pollTimer = null;
+  var lastBoardHtml = '';
+  var lastModalHtml = '';
 
   // --- Global error safety net (never fail silently to white screen) ---
   window.onerror = function (msg, url, line) {
@@ -100,8 +102,15 @@
     return String(s == null ? '' : s).replace(/^\s+|\s+$/g, '');
   }
 
+  function stripMd(s) {
+    return String(s == null ? '' : s)
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\x60([^\x60]+)\x60/g, '$1')
+      .replace(/[#*_]/g, '');
+  }
+
   function truncate(s, maxLen) {
-    var t = trimStr(s).replace(/\s+/g, ' ');
+    var t = trimStr(stripMd(s)).replace(/\s+/g, ' ');
     if (t.length <= maxLen) return t;
     return t.slice(0, maxLen - 1) + '…';
   }
@@ -130,8 +139,8 @@
 
   function findAttrNode(node, attrName) {
     var cur = node;
-    while (cur && cur !== document && cur.nodeType === 1) {
-      if (cur.getAttribute && cur.getAttribute(attrName) !== null) {
+    while (cur && cur !== document) {
+      if (cur.nodeType === 1 && cur.getAttribute && cur.getAttribute(attrName) !== null) {
         return cur;
       }
       cur = cur.parentNode;
@@ -829,7 +838,11 @@
       html.push('</div>');
     }
 
-    root.innerHTML = html.join('');
+    var nextHtml = html.join('');
+    if (nextHtml !== lastBoardHtml) {
+      lastBoardHtml = nextHtml;
+      root.innerHTML = nextHtml;
+    }
   }
 
   // --- Render Detail Modal ---
@@ -840,7 +853,10 @@
 
     if (!state.modal) {
       backdrop.style.display = 'none';
-      panel.innerHTML = '';
+      if (lastModalHtml !== '') {
+        lastModalHtml = '';
+        panel.innerHTML = '';
+      }
       return;
     }
 
@@ -1073,7 +1089,11 @@
       html.push('</div>');
     }
 
-    panel.innerHTML = html.join('');
+    var nextModalHtml = html.join('');
+    if (nextModalHtml !== lastModalHtml) {
+      lastModalHtml = nextModalHtml;
+      panel.innerHTML = nextModalHtml;
+    }
   }
 
   function findTaskById(id) {
