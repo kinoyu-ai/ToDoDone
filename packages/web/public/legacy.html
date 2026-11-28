@@ -69,17 +69,28 @@
 
       <!-- Memo composer stays outside dynamic board render so iPad keyboard never loses focus -->
       <div class="composer-card">
+        <div class="composer-proj-row">
+          <select id="project-select" class="project-select" aria-label="対象プロジェクトを選択">
+            <option value="__new__">＋ 新規プロジェクト作成</option>
+          </select>
+          <input
+            type="text"
+            id="new-project-name"
+            class="new-project-input"
+            placeholder="フォルダ名（任意・空で自動命名）"
+          />
+        </div>
         <div class="composer-row">
           <textarea
             id="memo-input"
             class="composer-input"
             rows="2"
-            placeholder="アイデアをメモ書き... プロジェクトは自動で検出し、仕様決定からテストまで進めます"
+            placeholder="作りたいものをメモ書き... D:\AI\Projects にフォルダとGitを自動作成してOrcaで開発します"
           ></textarea>
           <button type="button" id="btn-add" class="btn-add" disabled="disabled">追加</button>
         </div>
         <div class="composer-hint" id="composer-hint">
-          自動検知 ON · メモ追加後に自動でプロジェクト振り分け〜仕様化します
+          新規作成: D:\AI\Projects にフォルダとGitを自動セットアップして開始します
         </div>
       </div>
 

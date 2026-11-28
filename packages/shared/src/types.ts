@@ -207,6 +207,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoDetectDelaySeconds: 4,
 };
 
+export type ProjectSelectionMode = 'new' | 'existing';
+
 export interface CreateTaskInput {
   title?: string;
   memo: string;
@@ -215,6 +217,12 @@ export interface CreateTaskInput {
   autoStart?: boolean;
   autoWatch?: boolean;
   specOnly?: boolean;
+  projectMode?: ProjectSelectionMode;
+  newProjectName?: string;
+  targetOrcaRepoId?: string | null;
+  targetOrcaWorktreeId?: string | null;
+  targetOrcaRepoName?: string | null;
+  targetLocalPath?: string | null;
 }
 
 export interface LlmModelInfo {

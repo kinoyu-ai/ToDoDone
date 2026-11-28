@@ -252,6 +252,10 @@ class ToDoDoneRunner {
             finishTask: (taskId, finalStatus, error) => {
               this.activeTaskId = null;
               this.send({ type: 'task_finished', taskId, finalStatus, error });
+              setTimeout(() => void this.pushOverview(), 1000);
+            },
+            onOrcaChanged: () => {
+              void this.pushOverview();
             },
           },
         }).finally(() => {

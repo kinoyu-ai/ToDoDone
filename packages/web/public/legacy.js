@@ -51,8 +51,10 @@
       autoDetectEnabled: true,
       autoDetectDelaySeconds: 4,
       defaultAgent: 'antigravity',
-      defaultMaxIterations: 3
+      defaultMaxIterations: 3,
+      projectsRootDir: 'D:\\AI\\Projects'
     },
+    selectedProjectId: '__new__',
     wsConnected: false,
     loaded: false,
     filter: 'all',
@@ -80,6 +82,7 @@
   var pollTimer = null;
   var lastBoardHtml = '';
   var lastModalHtml = '';
+  var lastProjectOptionsKey = '';
 
   // --- Global error safety net (never fail silently to white screen) ---
   window.onerror = function (msg, url, line) {
@@ -422,8 +425,64 @@
     return null;
   }
 
+  function syncProjectSelector() {
+    var sel = document.getElementById('project-select');
+    var nameInput = document.getElementById('new-project-name');
+    var memoInput = document.getElementById('memo-input');
+    if (!sel) return;
+
+    var projects = (state.orcaOverview && state.orcaOverview.projects) || [];
+    var usable = [];
+    var keyParts = [];
+    for (var i = 0; i < projects.length; i++) {
+      var p = projects[i];
+      if (p.name === '~' && !p.totalAgentCount) continue;
+      usable.push(p);
+      keyParts.push(p.repoId + ':' + p.name);
+    }
+
+    var nextKey = keyParts.join('|');
+    if (nextKey !== lastProjectOptionsKey) {
+      lastProjectOptionsKey = nextKey;
+      var opts = ['<option value="__new__">＋ 新規プロジェクト作成</option>'];
+      for (var j = 0; j < usable.length; j++) {
+        opts.push(
+          '<option value="' +
+            escapeHtml(usable[j].repoId) +
+            '">既存: ' +
+            escapeHtml(usable[j].name) +
+            '</option>'
+        );
+      }
+      sel.innerHTML = opts.join('');
+    }
+
+    var selectedProj =
+      state.selectedProjectId && state.selectedProjectId !== '__new__'
+        ? findProjectById(state.selectedProjectId)
+        : null;
+    if (!selectedProj) {
+      state.selectedProjectId = '__new__';
+    }
+    sel.value = state.selectedProjectId;
+
+    var rootDir = (state.settings && state.settings.projectsRootDir) || 'D:\\AI\\Projects';
+    if (nameInput) {
+      nameInput.style.display = selectedProj ? 'none' : 'block';
+    }
+    if (memoInput) {
+      memoInput.setAttribute(
+        'placeholder',
+        selectedProj
+          ? '「' + selectedProj.name + '」への要望・修正メモ... 仕様にまとめてOrcaへ指示します'
+          : '作りたいものをメモ書き... ' + rootDir + ' にフォルダとGitを自動作成してOrcaで開発します'
+      );
+    }
+  }
+
   // --- Render Header & Composer Hint ---
   function renderHeader() {
+    syncProjectSelector();
     var dot = document.getElementById('runner-dot');
     var label = document.getElementById('runner-label');
     var wsBadge = document.getElementById('ws-badge');
@@ -464,13 +523,17 @@
     }
 
     if (hint) {
+      var selProj =
+        state.selectedProjectId && state.selectedProjectId !== '__new__'
+          ? findProjectById(state.selectedProjectId)
+          : null;
+      var rootDir = (state.settings && state.settings.projectsRootDir) || 'D:\\AI\\Projects';
       if (state.settings && state.settings.autoDetectEnabled) {
-        hint.innerHTML =
-          '自動検知 ON · メモ追加の約' +
-          escapeHtml(state.settings.autoDetectDelaySeconds || 4) +
-          '秒後に自動でプロジェクト振り分け〜仕様化します';
+        hint.innerHTML = selProj
+          ? '対象: ' + escapeHtml(selProj.name) + ' · 追加の約' + escapeHtml(state.settings.autoDetectDelaySeconds || 4) + '秒後に自動開始'
+          : '新規作成 (' + escapeHtml(rootDir) + ' + Git/Orca) · 追加の約' + escapeHtml(state.settings.autoDetectDelaySeconds || 4) + '秒後に自動開始';
       } else {
-        hint.innerHTML = '自動検知 OFF · 追加されたメモは下書きとして保存されます';
+        hint.innerHTML = '自動開始 OFF · 追加されたメモは下書きとして保存されます';
       }
     }
   }
@@ -1275,40 +1338,65 @@
 
   function createMemo() {
     var input = document.getElementById('memo-input');
+    var nameInput = document.getElementById('new-project-name');
     var btn = document.getElementById('btn-add');
     if (!input) return;
     var text = trimStr(input.value);
     if (!text) return;
     if (btn) btn.disabled = true;
 
-    apiRequest(
-      'POST',
-      '/api/tasks',
-      {
-        memo: text,
-        autoStart: false,
-        autoWatch: true
-      },
-      function (err, data) {
-        if (btn) btn.disabled = !trimStr(input.value);
-        if (err) {
-          showToast(err.message || '追加に失敗しました', true);
-          return;
+    var selectedProj =
+      state.selectedProjectId && state.selectedProjectId !== '__new__'
+        ? findProjectById(state.selectedProjectId)
+        : null;
+    var payload = {
+      memo: text,
+      autoStart: false,
+      autoWatch: true
+    };
+    if (selectedProj) {
+      var wts = selectedProj.worktrees || [];
+      var mainWt = wts.length > 0 ? wts[0] : null;
+      for (var i = 0; i < wts.length; i++) {
+        if (wts[i].isMainWorktree) {
+          mainWt = wts[i];
+          break;
         }
-        input.value = '';
-        if (btn) btn.disabled = true;
-        if (data && data.task) {
-          upsertTask(data.task);
-          renderBoard(true);
-        }
-        showToast(
-          state.settings.autoDetectEnabled
-            ? 'メモを追加しました（自動振り分け待機中）'
-            : 'メモを追加しました',
-          false
-        );
       }
-    );
+      payload.projectMode = 'existing';
+      payload.targetOrcaRepoId = selectedProj.repoId;
+      payload.targetOrcaRepoName = selectedProj.name;
+      payload.targetOrcaWorktreeId = mainWt ? mainWt.worktreeId : null;
+      payload.targetLocalPath = (mainWt && mainWt.path) || selectedProj.path || null;
+    } else {
+      payload.projectMode = 'new';
+      var customName = nameInput ? trimStr(nameInput.value) : '';
+      if (customName) {
+        payload.newProjectName = customName;
+      }
+    }
+
+    apiRequest('POST', '/api/tasks', payload, function (err, data) {
+      if (btn) btn.disabled = !trimStr(input.value);
+      if (err) {
+        showToast(err.message || '追加に失敗しました', true);
+        return;
+      }
+      input.value = '';
+      if (nameInput) nameInput.value = '';
+      if (btn) btn.disabled = true;
+      if (data && data.task) {
+        upsertTask(data.task);
+        renderBoard(true);
+      }
+      var targetLabel = selectedProj ? '「' + selectedProj.name + '」' : '新規プロジェクト';
+      showToast(
+        state.settings.autoDetectEnabled
+          ? targetLabel + 'にメモを追加しました（自動開始待機中）'
+          : targetLabel + 'にメモを追加しました',
+        false
+      );
+    });
   }
 
   function sendQuestionReply(rowKey, messageText) {
@@ -1488,11 +1576,19 @@
   // --- Event Listeners (Delegated for iOS 9 touch reliability) ---
   function bindEvents() {
     var memoInput = document.getElementById('memo-input');
+    var projectSelect = document.getElementById('project-select');
     var btnAdd = document.getElementById('btn-add');
     var btnAuto = document.getElementById('btn-auto');
     var btnTheme = document.getElementById('btn-theme');
     var btnRefresh = document.getElementById('btn-refresh');
     var backdrop = document.getElementById('modal-backdrop');
+
+    if (projectSelect) {
+      projectSelect.addEventListener('change', function () {
+        state.selectedProjectId = projectSelect.value || '__new__';
+        renderHeader();
+      });
+    }
 
     if (memoInput && btnAdd) {
       memoInput.addEventListener('input', function () {

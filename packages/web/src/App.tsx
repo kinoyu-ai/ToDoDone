@@ -441,10 +441,14 @@ export function App() {
   const handleCreate = async (input: CreateTaskInput) => {
     try {
       const res = await api.createTask(input);
+      const targetLabel =
+        res.task.triageAction === 'existing_project' && res.task.targetOrcaRepoName
+          ? `「${res.task.targetOrcaRepoName}」`
+          : '新規プロジェクト';
       showToast(
         res.task.detectAfter && settings.autoDetectEnabled
-          ? `メモを追加しました（${settings.autoDetectDelaySeconds}秒後に自動振り分け）`
-          : 'メモを追加しました',
+          ? `${targetLabel}にメモを追加しました（${settings.autoDetectDelaySeconds}秒後に自動開始）`
+          : `${targetLabel}にメモを追加しました`,
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
@@ -599,10 +603,11 @@ export function App() {
 
       {/* Main Single-Canvas Live Gate Memo Board */}
       <main className="mx-auto max-w-[960px] space-y-5 px-4 py-5 pb-16 sm:px-6 sm:py-7">
-        {/* 1. Zero-Friction Memo Composer */}
+        {/* 1. Human Project Picker + Memo Composer */}
         <QuickCapture
           settings={settings}
           agents={runner.installedAgents}
+          projects={orcaOverview.projects}
           onCreate={handleCreate}
         />
 
@@ -762,7 +767,7 @@ export function App() {
                   : 'この条件に当てはまるメモはありません'}
               </p>
               <p className="mx-auto mt-2 max-w-md text-[13.5px] leading-relaxed text-[var(--ink-2)]">
-                プロジェクトを選ぶ必要はありません。既存プロジェクトに合う内容は自動でそこに追加し、新しいアイデアはリポジトリ作成・Orca制作・自動テストまで自動で回します。
+                対象プロジェクトを選ぶか「新規プロジェクト作成」を選んでメモを追加すると、D:\AI\Projects へのフォルダ＆Git作成・Orca制作・自動テストまで自動で進みます。
               </p>
             </div>
           ) : (
@@ -806,7 +811,7 @@ export function App() {
                     agent?.attentionReason ||
                     (task?.status === 'needs_review' ? '確認・フィードバック待ち' : 'Orcaから質問があります')
                 : countdownSec !== null
-                  ? `あと ${countdownSec} 秒でプロジェクト自動判定・開始`
+                  ? `あと ${countdownSec} 秒で自動開始`
                   : task
                     ? task.triageReason || task.memo
                     : agent?.lastAssistantMessage || 'Orcaで実行中';

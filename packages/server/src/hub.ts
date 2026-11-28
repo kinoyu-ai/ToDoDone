@@ -395,7 +395,7 @@ export class RealtimeHub {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn(`[hub] Human action LLM analysis skipped for ${target.agent.orcaSessionId}: ${msg}`);
         this.humanActionRetryAfter.set(target.agent.orcaSessionId, Date.now() + 90_000);
-        if (/モデルが見つかりません|fetch failed|ECONNREFUSED|タイムアウト|接続できません/i.test(msg)) {
+        if (/モデルが見つかりません|fetch failed|ECONNREFUSED|タイムアウト|接続できません|HTTP 401|HTTP 403|API token/i.test(msg)) {
           this.globalLlmBackoffUntil = Date.now() + 60_000;
         }
       }

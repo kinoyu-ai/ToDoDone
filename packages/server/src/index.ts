@@ -160,17 +160,43 @@ export function createAppServer(options: ServerOptions = {}) {
           sendJson(res, 400, { error: '作りたいもののメモを入力してください。' });
           return;
         }
+        // Enrich human-selected existing Orca project metadata from live overview
+        if (body.projectMode === 'existing' || body.targetOrcaRepoId) {
+          const overview = hub.getOrcaOverview();
+          const matchedProj = overview.projects.find(
+            (p) =>
+              (body.targetOrcaRepoId && p.repoId === body.targetOrcaRepoId) ||
+              (body.targetOrcaRepoName && p.name === body.targetOrcaRepoName),
+          );
+          if (matchedProj) {
+            body.projectMode = 'existing';
+            body.targetOrcaRepoId = matchedProj.repoId;
+            body.targetOrcaRepoName = matchedProj.name;
+            const mainWt =
+              matchedProj.worktrees.find((w) => w.isMainWorktree) ?? matchedProj.worktrees[0];
+            if (mainWt) {
+              body.targetOrcaWorktreeId = body.targetOrcaWorktreeId || mainWt.worktreeId;
+              body.targetLocalPath = body.targetLocalPath || mainWt.path;
+            } else {
+              body.targetLocalPath = body.targetLocalPath || matchedProj.path;
+            }
+          }
+        }
         const task = db.createTask(body);
         const settings = db.getSettings();
+        const projectSummary =
+          task.triageAction === 'existing_project' && task.targetOrcaRepoName
+            ? `対象プロジェクト: ${task.targetOrcaRepoName}`
+            : `新規プロジェクト (${settings.projectsRootDir} に作成)`;
         const ev = db.addEvent(
           task.id,
           'info',
           'created',
           task.status === 'queued'
-            ? 'メモを登録し、実行キューに追加しました。'
+            ? `メモを登録し、実行キューに追加しました（${projectSummary}）。`
             : task.detectAfter
-              ? `メモを追加しました（約${settings.autoDetectDelaySeconds}秒後にローカルLLMが自動検知します）。`
-              : 'メモを追加しました。',
+              ? `メモを追加しました（${projectSummary}・約${settings.autoDetectDelaySeconds}秒後に自動開始）。`
+              : `メモを追加しました（${projectSummary}）。`,
         );
         hub.emitTaskUpdated(task);
         hub.emitTaskEvent(ev);

@@ -120,7 +120,7 @@ export async function registerRepoInOrca(
     id?: string;
     repoId?: string;
     worktree?: { id?: string };
-  }>(['repo', 'add', '--path', normalizedPath], 25_000);
+  }>(['repo', 'add', '--path', normalizedPath, '--kind', 'git'], 25_000);
 
   if (!addRes.ok) {
     throw new Error(`Orcaへのリポジトリ登録に失敗しました: ${addRes.errorMessage}`);

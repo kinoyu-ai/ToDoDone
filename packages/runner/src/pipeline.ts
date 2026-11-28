@@ -5,7 +5,9 @@ import path from 'node:path';
 import {
   buildOrcaFeedbackPrompt,
   buildOrcaInitialPrompt,
+  normalizeSpecDocument,
   renderSpecMarkdown,
+  sanitizeSlug,
   type AppSettings,
   type RunTaskMode,
   type SpecDocument,
@@ -39,6 +41,7 @@ export interface PipelineReporter {
   logEvent: (taskId: string, level: TaskEvent['level'], phase: string, message: string) => void;
   upsertIteration: (iter: TaskIteration) => void;
   finishTask: (taskId: string, finalStatus: TaskStatus, error?: string | null) => void;
+  onOrcaChanged?: () => void;
 }
 
 export async function executeTaskPipeline(params: {
@@ -65,19 +68,31 @@ export async function executeTaskPipeline(params: {
 
   try {
     // ------------------------------------------------------------------
-    // Phase 0: Automatic Memo Detection / Triage / Memo-Update Extraction
+    // Phase 0: Resolve Human-Selected Project (Existing vs New) or Memo Update
     // ------------------------------------------------------------------
     if (mode === 'auto_update' && (task.localPath || task.orcaWorktreeId)) {
       patch({ status: 'triaging', lastError: null, detectAfter: null });
       log('info', 'triaging', 'メモへの追記内容をローカルLLMが解析しています...');
 
-      const extracted = await extractMemoUpdateFeedbackWithLocalLlm(
-        settings,
-        task.title,
-        task.lastProcessedMemo ?? '',
-        task.memo,
-        hubProxy,
-      );
+      let extracted: { hasActionableChange: boolean; summary: string; specFeedback: string; model: string };
+      try {
+        extracted = await extractMemoUpdateFeedbackWithLocalLlm(
+          settings,
+          task.title,
+          task.lastProcessedMemo ?? '',
+          task.memo,
+          hubProxy,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log('warn', 'triaging', `ローカルLLMに接続できなかったため追記メモをそのまま反映します (${msg.slice(0, 120)})。`);
+        extracted = {
+          hasActionableChange: true,
+          summary: 'メモの追記内容を反映します',
+          specFeedback: task.memo,
+          model: 'fallback',
+        };
+      }
       if (isCancelled()) return;
 
       patch({ lastProcessedMemo: task.memo });
@@ -93,7 +108,53 @@ export async function executeTaskPipeline(params: {
       log(
         'success',
         'triaging',
-        `追記から仕様フィードバックを自動生成しました (${extracted.model}): ${extracted.summary}`,
+        `追記から仕様フィードバックを作成しました (${extracted.model}): ${extracted.summary}`,
+      );
+    } else if (task.triageAction === 'existing_project' || task.orcaRepoId) {
+      // Human explicitly selected an existing Orca project — honor it directly without LLM project guessing
+      patch({ lastProcessedMemo: task.memo, detectAfter: null, lastError: null });
+      routedToExistingProject = true;
+
+      const overview = await getOrcaOverview().catch(() => null);
+      const targetProj = overview?.projects.find(
+        (p) =>
+          (task.orcaRepoId && p.repoId === task.orcaRepoId) ||
+          (task.targetOrcaRepoName && p.name === task.targetOrcaRepoName),
+      );
+      const targetWt =
+        targetProj?.worktrees.find((w) => w.worktreeId === task.orcaWorktreeId) ??
+        targetProj?.worktrees.find((w) => w.isMainWorktree) ??
+        targetProj?.worktrees[0];
+
+      if (targetProj && targetWt) {
+        const latestAgent = targetWt.agents[0];
+        patch({
+          localPath: task.localPath || targetWt.path,
+          orcaRepoId: targetProj.repoId,
+          orcaWorktreeId: task.orcaWorktreeId || targetWt.worktreeId,
+          orcaSessionId: task.orcaSessionId || latestAgent?.orcaSessionId || null,
+          orcaHandle: task.orcaHandle || latestAgent?.replyTarget || null,
+          targetOrcaRepoName: targetProj.name,
+          projectSlug: targetProj.name,
+        });
+        log(
+          'info',
+          'triaging',
+          `選択された既存プロジェクト「${targetProj.name}」に対して仕様ベースの指示を準備しています...`,
+        );
+      } else if (!task.orcaWorktreeId || !task.localPath) {
+        throw new Error(
+          `選択された既存プロジェクト (${task.targetOrcaRepoName || task.orcaRepoId}) がOrca上に見つかりませんでした。`,
+        );
+      }
+      autoInjectedFeedback = task.memo;
+    } else if (task.triageAction === 'new_project') {
+      // Human explicitly chose "Create New Project" — create folder in D:\AI\Projects + Git + Orca
+      patch({ lastProcessedMemo: task.memo, detectAfter: null, lastError: null });
+      log(
+        'info',
+        'triaging',
+        `新規プロジェクトとして ${settings.projectsRootDir} にフォルダ作成とGit/Orcaセットアップを行います。`,
       );
     } else if (mode === 'auto_detect') {
       patch({ status: 'triaging', lastError: null, detectAfter: null });
@@ -201,11 +262,39 @@ export async function executeTaskPipeline(params: {
       patch({ status: 'specifying', lastError: null });
       log('info', 'specifying', 'ローカルLLMで仕様書（技術指定なしの純粋なプロダクト仕様）を作成しています...');
 
-      const generated = await generateSpecWithLocalLlm(settings, task.title, task.memo, hubProxy);
-      if (isCancelled()) return;
+      let generatedModel = 'fallback';
+      try {
+        const generated = await generateSpecWithLocalLlm(settings, task.title, task.memo, hubProxy);
+        if (isCancelled()) return;
+        spec = generated.spec;
+        specMarkdown = generated.markdown;
+        generatedModel = generated.model;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log(
+          'warn',
+          'specifying',
+          `ローカルLLMに接続できなかったため、メモ内容から基本仕様書(SPEC.md)を生成して続行します (${msg.slice(0, 140)})。`,
+        );
+        spec = normalizeSpecDocument(
+          {
+            title: task.title,
+            projectSlug: task.projectSlug || sanitizeSlug(task.title, task.id.slice(0, 6)),
+            summary: task.memo,
+          },
+          task.title,
+          task.memo,
+        );
+        specMarkdown = renderSpecMarkdown(spec, task.memo);
+      }
 
-      spec = generated.spec;
-      specMarkdown = generated.markdown;
+      if (routedToExistingProject && spec) {
+        autoInjectedFeedback = [
+          spec.summary,
+          '',
+          ...spec.functionalRequirements.map((r) => `- ${r}`),
+        ].join('\n');
+      }
 
       patch({
         title: spec.title,
@@ -216,7 +305,7 @@ export async function executeTaskPipeline(params: {
       log(
         'success',
         'specifying',
-        `仕様書を作成しました（モデル: ${generated.model} / スラッグ: ${spec.projectSlug} / 受け入れ条件 ${spec.acceptanceCriteria.length}件）。`,
+        `仕様書を作成しました（モデル: ${generatedModel} / スラッグ: ${task.projectSlug ?? spec.projectSlug} / 受け入れ条件 ${spec.acceptanceCriteria.length}件）。`,
       );
 
       if (mode === 'spec_only') {
@@ -262,15 +351,17 @@ export async function executeTaskPipeline(params: {
     }
 
     if (!task.orcaWorktreeId) {
-      log('info', 'scaffolding', 'Orcaに新規リポジトリを登録しています...');
+      log('info', 'scaffolding', 'Orcaに新規Gitリポジトリを登録しています...');
       const registered = await registerRepoInOrca(task.localPath!);
       if (isCancelled()) return;
 
       patch({
         orcaRepoId: registered.repoId,
         orcaWorktreeId: registered.worktreeId,
+        targetOrcaRepoName: task.projectSlug || path.basename(task.localPath!),
       });
-      log('success', 'scaffolding', `Orcaにリポジトリを登録しました (${registered.repoId})。`);
+      log('success', 'scaffolding', `OrcaにGitリポジトリを登録しました (${registered.repoId})。`);
+      reporter.onOrcaChanged?.();
     }
 
     // ------------------------------------------------------------------
@@ -490,16 +581,47 @@ export async function executeTaskPipeline(params: {
       patch({ status: 'reviewing' });
       log('info', 'reviewing', 'ローカルLLMが仕様書（受け入れ条件）に照らして評価・フィードバックを作成しています...');
 
-      const review = await evaluateSpecWithLocalLlm(
-        settings,
-        spec,
-        {
-          iteration: nextIteration,
-          agentSummary: turn.summary,
-          testReport,
-        },
-        hubProxy,
-      );
+      let review: { feedback: import('@tododone/shared').SpecFeedback; model: string };
+      try {
+        review = await evaluateSpecWithLocalLlm(
+          settings,
+          spec,
+          {
+            iteration: nextIteration,
+            agentSummary: turn.summary,
+            testReport,
+          },
+          hubProxy,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log(
+          'warn',
+          'reviewing',
+          `ローカルLLMによる仕様評価をスキップし、自動テスト結果で判定します (${msg.slice(0, 120)})。`,
+        );
+        review = {
+          model: 'test-fallback',
+          feedback: {
+            passed: testReport.overallPassed,
+            score: testReport.overallPassed ? 85 : 40,
+            summary: testReport.overallPassed
+              ? '自動テストに合格しました（ローカルLLM未接続のためテスト結果ベースで完了判定）。'
+              : '自動テストで失敗が検出されました。エラーを修正してください。',
+            criteriaResults: spec.acceptanceCriteria.map((criterion) => ({
+              criterion,
+              met: testReport.overallPassed,
+              note: testReport.overallPassed ? '自動テスト合格' : '自動テスト未達',
+            })),
+            feedbackForBuilder: testReport.overallPassed
+              ? ''
+              : '自動テストに失敗しています。仕様通りに動作し全テストが通るように修正してください。',
+            userFacingNotes: testReport.overallPassed
+              ? '制作と自動テストが完了しました。'
+              : '自動テストに不合格の項目があるため、追加修正を進めます。',
+          },
+        };
+      }
       if (isCancelled()) return;
 
       iterationRecord.feedback = review.feedback;

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_SETTINGS,
+  sanitizeSlug,
   type AppSettings,
   type CreateTaskInput,
   type SpecDocument,
@@ -351,11 +352,34 @@ export class AppDatabase {
       Math.min(10, Math.round(input.maxIterations ?? settings.defaultMaxIterations)),
     );
 
+    const projectMode = input.projectMode ?? (input.targetOrcaRepoId ? 'existing' : 'new');
+    const isExisting = projectMode === 'existing' && Boolean(input.targetOrcaRepoId);
+    const customNewName = !isExisting && input.newProjectName?.trim() ? input.newProjectName.trim() : null;
+    const projectSlug = isExisting
+      ? input.targetOrcaRepoName?.trim() || null
+      : customNewName
+        ? sanitizeSlug(customNewName)
+        : null;
+    const localPath = isExisting ? input.targetLocalPath?.trim() || null : null;
+    const orcaRepoId = isExisting ? input.targetOrcaRepoId?.trim() || null : null;
+    const orcaWorktreeId = isExisting ? input.targetOrcaWorktreeId?.trim() || null : null;
+    const targetOrcaRepoName = isExisting
+      ? input.targetOrcaRepoName?.trim() || null
+      : customNewName;
+    const triageAction = isExisting ? 'existing_project' : 'new_project';
+    const triageReason = isExisting
+      ? `既存プロジェクト「${targetOrcaRepoName ?? orcaRepoId}」を選択`
+      : customNewName
+        ? `新規プロジェクト「${customNewName}」を作成 (${settings.projectsRootDir})`
+        : `新規プロジェクトを自動作成 (${settings.projectsRootDir})`;
+
     const stmt = this.db.prepare(`
       INSERT INTO tasks (
         id, title, memo, status, agent, max_iterations, current_iteration,
-        auto_start, spec_only, auto_watch, detect_after, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+        auto_start, spec_only, project_slug, local_path, orca_repo_id, orca_worktree_id,
+        auto_watch, detect_after, triage_action, triage_reason, target_orca_repo_name,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       id,
@@ -366,8 +390,15 @@ export class AppDatabase {
       maxIterations,
       autoStart ? 1 : 0,
       specOnly ? 1 : 0,
+      projectSlug,
+      localPath,
+      orcaRepoId,
+      orcaWorktreeId,
       autoWatch ? 1 : 0,
       detectAfter,
+      triageAction,
+      triageReason,
+      targetOrcaRepoName,
       now,
       now,
     );

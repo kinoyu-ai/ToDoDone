@@ -74,17 +74,43 @@ test('HTTP API creates and lists tasks', async () => {
       body: JSON.stringify({
         memo: '毎日の水分摂取量を1タップで記録するアプリ',
         autoStart: false,
+        projectMode: 'new',
+        newProjectName: 'water-tracker',
       }),
     });
     assert.equal(createRes.status, 201);
-    const created = (await createRes.json()) as { task: { id: string; status: string } };
+    const created = (await createRes.json()) as {
+      task: { id: string; status: string; triageAction: string; projectSlug: string | null };
+    };
     assert.equal(created.task.status, 'draft');
+    assert.equal(created.task.triageAction, 'new_project');
+    assert.equal(created.task.projectSlug, 'water-tracker');
+
+    const existingRes = await fetch(`${base}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memo: '設定ボタンをもう少し見やすくして',
+        autoStart: false,
+        projectMode: 'existing',
+        targetOrcaRepoId: 'repo-existing-1',
+        targetOrcaRepoName: 'ToDoDone',
+        targetOrcaWorktreeId: 'repo-existing-1::D:/AI/Projects/ToDoDone',
+        targetLocalPath: 'D:/AI/Projects/ToDoDone',
+      }),
+    });
+    assert.equal(existingRes.status, 201);
+    const existingTask = (await existingRes.json()) as {
+      task: { id: string; triageAction: string; orcaRepoId: string | null; targetOrcaRepoName: string | null };
+    };
+    assert.equal(existingTask.task.triageAction, 'existing_project');
+    assert.equal(existingTask.task.orcaRepoId, 'repo-existing-1');
+    assert.equal(existingTask.task.targetOrcaRepoName, 'ToDoDone');
 
     const listRes = await fetch(`${base}/api/tasks`);
     assert.equal(listRes.status, 200);
     const listed = (await listRes.json()) as { tasks: Array<{ id: string }> };
-    assert.equal(listed.tasks.length, 1);
-    assert.equal(listed.tasks[0].id, created.task.id);
+    assert.equal(listed.tasks.length, 2);
 
     const bootRes = await fetch(`${base}/api/bootstrap`);
     assert.equal(bootRes.status, 200);
@@ -94,7 +120,7 @@ test('HTTP API creates and lists tasks', async () => {
       settings: { autoDetectEnabled: boolean };
       orcaOverview: { projects: unknown[] };
     };
-    assert.equal(boot.tasks.length, 1);
+    assert.equal(boot.tasks.length, 2);
     assert.equal(typeof boot.runner.connected, 'boolean');
     assert.equal(typeof boot.settings.autoDetectEnabled, 'boolean');
     assert.ok(Array.isArray(boot.orcaOverview.projects));
