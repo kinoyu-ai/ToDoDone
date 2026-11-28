@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "world": "vernacular-ephemera-boarding-pass-and-gate-board",
+  "seed": "seed:eaa65aeb052ede44",
+  "mode": "operate",
+  "fonts": {
+    "sans": ["Hanken Grotesk", "Noto Sans JP", "sans-serif"],
+    "mono": ["JetBrains Mono", "ui-monospace", "monospace"]
+  },
+  "tokens": {
+    "light": {
+      "bgGround": "#e6e8eb",
+      "bgSurface": "#ffffff",
+      "bgSubtle": "#f3f4f6",
+      "border": "#d4d8de",
+      "borderStrong": "#b4bcc7",
+      "ink": "#0b0d10",
+      "ink2": "#4b5563",
+      "ink3": "#6b7280",
+      "alert": "#ffd400",
+      "alertInk": "#0b0d10",
+      "alertRow": "#fffbeb",
+      "alertBorder": "#d9a700",
+      "live": "#1d4ed8",
+      "liveBg": "#eff6ff",
+      "done": "#0d7a5f",
+      "doneBg": "#ecfdf5",
+      "danger": "#b91c1c"
+    },
+    "dark": {
+      "bgGround": "#0b0d10",
+      "bgSurface": "#14181f",
+      "bgSubtle": "#1b2029",
+      "border": "#262e3a",
+      "borderStrong": "#3a4454",
+      "ink": "#f4f5f7",
+      "ink2": "#a3acb9",
+      "ink3": "#768191",
+      "alert": "#ffd400",
+      "alertInk": "#0b0d10",
+      "alertRow": "#1f1b0d",
+      "alertBorder": "#c29900",
+      "live": "#60a5fa",
+      "done": "#34d399",
+      "danger": "#f87171"
+    }
+  }
+}

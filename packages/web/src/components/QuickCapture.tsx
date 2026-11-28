@@ -53,40 +53,59 @@ export function QuickCapture({ settings, agents, onCreate }: QuickCaptureProps) 
   };
 
   return (
-    <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
-      <div className="relative">
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-3 sm:p-4">
+      <div className="flex items-end gap-3">
         <textarea
           value={memo}
           onChange={(e) => setMemo(e.target.value)}
           onKeyDown={handleKeyDown}
-          rows={3}
-          placeholder="思いついたことを書くだけ（Enterで追加）&#10;既存プロジェクトに合う内容は自動で振り分け、新規なら作ってテストまで進めます"
-          className="w-full resize-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 pr-10 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:bg-white focus:outline-none"
+          rows={2}
+          aria-label="新しいアイデアメモ"
+          placeholder="アイデアをメモ書き… プロジェクトは自動で検出し、仕様決定からテストまで進めます"
+          className="min-h-[52px] flex-1 resize-none bg-transparent px-1 py-1 text-[16px] leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:outline-none"
         />
-        <button
-          type="button"
-          disabled={!memo.trim() || submitting}
-          onClick={() => void addMemo()}
-          title="メモを追加 (Enter)"
-          className="absolute bottom-2.5 right-2 flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent)] text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-30"
-        >
-          {submitting ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-          ) : (
-            <CornerDownLeft className="h-3.5 w-3.5" strokeWidth={2} />
-          )}
-        </button>
+
+        <div className="flex shrink-0 items-center gap-1.5 pb-0.5">
+          <button
+            type="button"
+            onClick={() => setShowOptions((v) => !v)}
+            aria-label="オプションを調整"
+            title="エージェント・ループ回数を調整"
+            className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
+              showOptions
+                ? 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink)]'
+                : 'border-transparent text-[var(--ink-3)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)]'
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+
+          <button
+            type="button"
+            disabled={!memo.trim() || submitting}
+            onClick={() => void addMemo()}
+            aria-label="メモを追加"
+            className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--btn-primary-bg)] px-4 text-[14px] font-medium text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-35"
+          >
+            {submitting ? (
+              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+            ) : (
+              <CornerDownLeft className="h-4 w-4" strokeWidth={2} />
+            )}
+            <span className="hidden sm:inline">追加</span>
+          </button>
+        </div>
       </div>
 
       {showOptions && (
-        <div className="mt-2 space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[12px] text-[var(--ink-secondary)]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label className="flex items-center gap-1.5">
-              <span>Agent</span>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-3 text-[13px] text-[var(--ink-2)]">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2">
+              <span className="text-[var(--ink-3)]">Agent</span>
               <select
                 value={effectiveAgent}
                 onChange={(e) => setAgent(e.target.value)}
-                className="rounded border border-[var(--border-subtle)] bg-white px-2 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
+                className="h-9 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[13px] font-medium text-[var(--ink)]"
               >
                 {agentOptions.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -96,12 +115,12 @@ export function QuickCapture({ settings, agents, onCreate }: QuickCaptureProps) 
               </select>
             </label>
 
-            <label className="flex items-center gap-1.5">
-              <span>最大ループ</span>
+            <label className="flex items-center gap-2">
+              <span className="text-[var(--ink-3)]">最大改善ループ</span>
               <select
                 value={effectiveMaxIter}
                 onChange={(e) => setMaxIterations(Number(e.target.value))}
-                className="tabular-nums rounded border border-[var(--border-subtle)] bg-white px-2 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
+                className="tabular-nums h-9 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[13px] font-medium text-[var(--ink)]"
               >
                 {[1, 2, 3, 4, 5, 6].map((n) => (
                   <option key={n} value={n}>
@@ -112,38 +131,17 @@ export function QuickCapture({ settings, agents, onCreate }: QuickCaptureProps) 
             </label>
           </div>
 
-          <label className="flex items-center gap-1.5 text-[12px] text-[var(--ink-secondary)]">
+          <label className="flex items-center gap-2 text-[13px]">
             <input
               type="checkbox"
               checked={autoWatch}
               onChange={(e) => setAutoWatch(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--accent)]"
+              className="h-4 w-4 accent-[var(--ink)]"
             />
-            <span>ローカルLLMによる自動振り分け・実行の対象にする</span>
+            <span>自動でプロジェクト判定・指示する</span>
           </label>
         </div>
       )}
-
-      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--ink-muted)]">
-        <span className="truncate">
-          {settings.autoDetectEnabled && autoWatch
-            ? `プロジェクト選択不要 · 追加の${settings.autoDetectDelaySeconds}秒後に自動振り分け`
-            : '自動検知オフ（メモのみ追加）'}
-        </span>
-
-        <button
-          type="button"
-          onClick={() => setShowOptions((v) => !v)}
-          className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] transition-colors ${
-            showOptions
-              ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
-              : 'hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-secondary)]'
-          }`}
-        >
-          <SlidersHorizontal className="h-3 w-3" strokeWidth={1.75} />
-          調整
-        </button>
-      </div>
     </div>
   );
 }

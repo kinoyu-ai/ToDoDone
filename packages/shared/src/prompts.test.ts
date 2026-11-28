@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractJsonObject,
+  extractQuestionFromMessage,
   normalizeSpecDocument,
   normalizeSpecFeedback,
   normalizeTriageDecision,
@@ -85,4 +86,21 @@ test('normalizeTriageDecision falls back to new_project when target IDs are inva
   );
   assert.equal(decision.action, 'new_project');
   assert.equal(decision.targetRepoId, null);
+});
+
+test('extractQuestionFromMessage parses numbered options and question summary', () => {
+  const sample = [
+    '### 次にどう進めましょうか？',
+    '',
+    '1. **ルーター直結（Stationモード）** を今すぐ実装する（おすすめ）',
+    '2. **子機ルーター経由のブリッジ** 向けに最適化する',
+    '',
+    'どちらで進めましょうか？',
+  ].join('\n');
+  const extracted = extractQuestionFromMessage(sample);
+  assert.ok(extracted);
+  assert.match(extracted.summary, /どちらで進めましょうか/);
+  assert.equal(extracted.options.length, 2);
+  assert.equal(extracted.options[0].recommended, true);
+  assert.match(extracted.options[0].label, /ルーター直結/);
 });

@@ -1,0 +1,17 @@
+{
+  "name": "todoo",
+  "short_name": "todoo",
+  "description": "メモを書けば自動で仕様化・制作・テストまで進み、質問は?からタップで答えられる自律メモ",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

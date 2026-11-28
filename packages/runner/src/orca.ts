@@ -2,16 +2,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  InstalledAgentInfo,
-  OrcaAgentSummary,
-  OrcaInboxQuestion,
-  OrcaOverview,
-  OrcaProjectSummary,
-  OrcaSendMessageResult,
-  OrcaSessionTranscript,
-  OrcaTranscriptEntry,
-  OrcaWorktreeSummary,
+import {
+  extractQuestionFromMessage,
+  type InstalledAgentInfo,
+  type OrcaAgentSummary,
+  type OrcaInboxQuestion,
+  type OrcaOverview,
+  type OrcaProjectSummary,
+  type OrcaSendMessageResult,
+  type OrcaSessionTranscript,
+  type OrcaTranscriptEntry,
+  type OrcaWorktreeSummary,
 } from '@tododone/shared';
 import { runProcess } from './exec.js';
 
@@ -746,6 +747,10 @@ export async function getOrcaOverview(): Promise<OrcaOverview> {
       attentionReason = '質問・確認事項あり';
     }
 
+    const extractedQuestion = needsAttention
+      ? extractQuestionFromMessage(params.lastAssistantMessage)
+      : null;
+
     return {
       orcaSessionId: params.orcaSessionId,
       kind: params.kind,
@@ -762,6 +767,7 @@ export async function getOrcaOverview(): Promise<OrcaOverview> {
       canReply: Boolean(replyTarget),
       needsAttention,
       attentionReason,
+      extractedQuestion,
       unread: params.unread,
       updatedAt: params.updatedAt,
     };
@@ -1004,6 +1010,11 @@ export async function readOrcaSessionTranscript(
     };
   });
 
+  const lastAssistantEntry = [...entries]
+    .reverse()
+    .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text);
+  const extractedQuestion = extractQuestionFromMessage(lastAssistantEntry?.text);
+
   return {
     orcaSessionId: cleanId,
     kind,
@@ -1015,6 +1026,7 @@ export async function readOrcaSessionTranscript(
     title: place?.title ?? null,
     replyTarget,
     canReply: Boolean(replyTarget),
+    extractedQuestion,
     entries,
     limited: Boolean(readRes.result?.limited),
     updatedAt: place?.updatedAt ?? null,

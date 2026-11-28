@@ -1,5 +1,7 @@
 import type {
   CriterionEvaluation,
+  ExtractedQuestion,
+  ExtractedQuestionOption,
   OrcaOverview,
   SpecDocument,
   SpecFeedback,
@@ -616,4 +618,95 @@ export function buildMemoUpdateUserPrompt(
     '',
     '追加・変更された仕様要望を抽出し、JSONで返してください。',
   ].join('\n');
+}
+
+/**
+ * Extract a concise question summary and tap-friendly choice buttons from an
+ * Orca agent's latest message so the user can answer from an iPad with one tap.
+ */
+export function extractQuestionFromMessage(rawText: string | null | undefined): ExtractedQuestion | null {
+  if (!rawText || !rawText.trim()) return null;
+
+  const text = rawText.trim();
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Clean basic markdown syntax for concise button labels
+  const cleanMd = (s: string) =>
+    s
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/^#+\s*/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  // Look at the trailing portion of the message where questions & choices live
+  const tailLines = lines.slice(-24);
+
+  // 1. Find the most relevant question line
+  let summary = '';
+  for (let i = tailLines.length - 1; i >= 0; i--) {
+    const cleaned = cleanMd(tailLines[i]);
+    if (
+      /[？?]$/.test(cleaned) ||
+      /どちら|いかが|よろしいですか|進めますか|選んで|教えてください|どうしましょう|確認/.test(cleaned)
+    ) {
+      summary = cleaned.slice(0, 180);
+      break;
+    }
+  }
+
+  // 2. Extract numbered / lettered / bulleted options near the end
+  const optionCandidates: ExtractedQuestionOption[] = [];
+  const optionPattern = /^(?:(\d+)[.)．、]|([A-Da-d])[.)：:]|([①②③④⑤])|[-*]\s*(?:案|パターン|選択肢)\s*([1-4A-D]))\s+(.+)$/;
+
+  for (const line of tailLines) {
+    const m = line.match(optionPattern);
+    if (!m) continue;
+    const rawBody = cleanMd(m[5]);
+    if (rawBody.length < 2) continue;
+    const recommended = /おすすめ|推奨|recommended/i.test(rawBody);
+    const label = rawBody.length > 64 ? `${rawBody.slice(0, 62)}…` : rawBody;
+    const marker = m[1] || m[2] || m[3] || m[4] || '';
+    const value = marker ? `${marker}（${rawBody.slice(0, 100)}）でお願いします。` : `${rawBody.slice(0, 100)}でお願いします。`;
+    optionCandidates.push({ label, value, recommended });
+  }
+
+  // Deduplicate and cap at 4 tap choices
+  const uniqueOptions: ExtractedQuestionOption[] = [];
+  const seen = new Set<string>();
+  for (const opt of optionCandidates) {
+    if (seen.has(opt.label)) continue;
+    seen.add(opt.label);
+    uniqueOptions.push(opt);
+    if (uniqueOptions.length >= 4) break;
+  }
+
+  // If there's no question sentence and fewer than 2 explicit options, treat as non-question
+  if (!summary && uniqueOptions.length < 2) {
+    return null;
+  }
+
+  if (!summary) {
+    summary = cleanMd(tailLines[tailLines.length - 1] || '').slice(0, 180) || '確認・選択が必要です';
+  }
+
+  // Provide sensible tap choices if the agent asked an open or yes/no question without numbered items
+  if (uniqueOptions.length === 0) {
+    uniqueOptions.push(
+      { label: 'はい、そのまま進めて', value: 'はい、その内容で進めてください。', recommended: true },
+      { label: 'おすすめ案にお任せ', value: 'おすすめ案で進めてください。' },
+      { label: 'もう少し詳しく教えて', value: '選択肢と違いをもう少し簡潔に教えてください。' },
+    );
+  } else if (!uniqueOptions.some((o) => o.recommended)) {
+    uniqueOptions[0].recommended = true;
+  }
+
+  return {
+    summary,
+    options: uniqueOptions,
+  };
 }

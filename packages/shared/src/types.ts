@@ -236,6 +236,17 @@ export interface LlmTestResult {
 
 export type OrcaAgentState = 'working' | 'waiting' | 'blocked' | 'done' | string;
 
+export interface ExtractedQuestionOption {
+  label: string;
+  value: string;
+  recommended?: boolean;
+}
+
+export interface ExtractedQuestion {
+  summary: string;
+  options: ExtractedQuestionOption[];
+}
+
 export interface OrcaAgentSummary {
   orcaSessionId: string;
   kind: 'chat' | 'terminal';
@@ -252,6 +263,7 @@ export interface OrcaAgentSummary {
   canReply: boolean;
   needsAttention: boolean;
   attentionReason: string | null;
+  extractedQuestion?: ExtractedQuestion | null;
   unread: boolean;
   updatedAt: number;
 }
@@ -325,6 +337,7 @@ export interface OrcaSessionTranscript {
   title: string | null;
   replyTarget: string | null;
   canReply: boolean;
+  extractedQuestion?: ExtractedQuestion | null;
   entries: OrcaTranscriptEntry[];
   limited: boolean;
   updatedAt: number | null;
