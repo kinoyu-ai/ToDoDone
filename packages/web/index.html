@@ -21,10 +21,23 @@
     <script>
       (function () {
         try {
+          if (location.search.indexOf('modern=1') === -1) {
+            var noFetch = typeof window.fetch !== 'function';
+            var noPromise = typeof window.Promise !== 'function';
+            var noModernCss =
+              !window.CSS ||
+              typeof window.CSS.supports !== 'function' ||
+              !window.CSS.supports('color', 'oklch(0.5 0 0)') ||
+              !window.CSS.supports('inset', '0px');
+            if (noFetch || noPromise || noModernCss) {
+              location.replace('/legacy');
+              return;
+            }
+          }
           var pref = localStorage.getItem('todoo-theme') || 'system';
           var dark =
             pref === 'dark' ||
-            (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
           document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         } catch (e) {}
       })();

@@ -56,6 +56,31 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
   return JSON.parse(raw) as T;
 }
 
+export function shouldServeLegacyUi(userAgent: string | undefined, searchParams: URLSearchParams): boolean {
+  if (searchParams.get('legacy') === '1') return true;
+  if (searchParams.get('modern') === '1') return false;
+  const ua = userAgent ?? '';
+  if (!ua) return false;
+
+  // Older iOS / iPadOS (iPad mini 1st gen runs iOS 9.3.5 / 9.3.6; Tailwind v4 requires Safari 16.4+)
+  const iosMatch = ua.match(/(?:iPhone|iPad|iPod).*?\bOS\s+(\d+)[._]/i);
+  if (iosMatch) {
+    const major = Number(iosMatch[1]);
+    if (Number.isFinite(major) && major < 16) return true;
+  }
+
+  // Older macOS Safari (< 16)
+  if (/Safari\//i.test(ua) && !/(?:Chrome|CriOS|Edg|EdgiOS|Firefox|FxiOS|OPR)\//i.test(ua)) {
+    const verMatch = ua.match(/Version\/(\d+)\./i);
+    if (verMatch) {
+      const major = Number(verMatch[1]);
+      if (Number.isFinite(major) && major < 16) return true;
+    }
+  }
+
+  return false;
+}
+
 export interface ServerOptions {
   port?: number;
   host?: string;
@@ -108,6 +133,17 @@ export function createAppServer(options: ServerOptions = {}) {
           ok: true,
           runnerConnected: hub.isRunnerConnected(),
           runner: hub.getRunnerStatus(),
+          time: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/bootstrap' && method === 'GET') {
+        sendJson(res, 200, {
+          tasks: db.listTasks(),
+          runner: hub.getRunnerStatus(),
+          settings: db.getSettings(),
+          orcaOverview: hub.getOrcaOverview(),
           time: new Date().toISOString(),
         });
         return;
@@ -576,17 +612,46 @@ export function createAppServer(options: ServerOptions = {}) {
 
       // --- Static Frontend Serving ---
       if (fs.existsSync(webDistDir)) {
+        const legacyHtml = path.join(webDistDir, 'legacy.html');
+        if (
+          (pathname === '/legacy' ||
+            pathname === '/legacy/' ||
+            (pathname === '/' && shouldServeLegacyUi(req.headers['user-agent'], url.searchParams))) &&
+          fs.existsSync(legacyHtml)
+        ) {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            Vary: 'User-Agent',
+          });
+          fs.createReadStream(legacyHtml).pipe(res);
+          return;
+        }
+
         const rel = pathname === '/' ? '/index.html' : pathname;
         const resolved = path.resolve(webDistDir, `.${rel}`);
         if (resolved.startsWith(path.resolve(webDistDir)) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
           const ext = path.extname(resolved).toLowerCase();
-          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+          const headers: Record<string, string> = {
+            'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+          };
+          if (ext === '.html' || pathname === '/legacy.css' || pathname === '/legacy.js') {
+            headers['Cache-Control'] = 'no-cache';
+          }
+          if (pathname === '/' || pathname === '/index.html') {
+            headers.Vary = 'User-Agent';
+          }
+          res.writeHead(200, headers);
           fs.createReadStream(resolved).pipe(res);
           return;
         }
         const indexHtml = path.join(webDistDir, 'index.html');
         if (fs.existsSync(indexHtml)) {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            Vary: 'User-Agent',
+          });
           fs.createReadStream(indexHtml).pipe(res);
           return;
         }
@@ -625,6 +690,7 @@ export function createAppServer(options: ServerOptions = {}) {
           db.close();
           resolve();
         });
+        server.closeAllConnections?.();
       }),
   };
 }

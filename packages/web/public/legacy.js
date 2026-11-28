@@ -1,0 +1,1678 @@
+/* todoo Live Gate Memo - Legacy iOS 9+ / Old Safari Client
+ * Strictly pure ES5: no const/let, no arrow functions, no template literals,
+ * no fetch/Promise/Object.assign/Array.find/Element.closest.
+ */
+(function () {
+  'use strict';
+
+  var ACTIVE_STATUSES = {
+    triaging: true,
+    queued: true,
+    specing: true,
+    scaffolding: true,
+    coding: true,
+    testing: true,
+    reviewing: true
+  };
+
+  var STATUS_CODE = {
+    draft: 'MEMO',
+    triaging: 'ROUTE',
+    queued: 'QUEUE',
+    specing: 'SPEC',
+    scaffolding: 'REPO',
+    coding: 'BUILD',
+    testing: 'TEST',
+    reviewing: 'CHECK',
+    blocked: 'ASK',
+    needs_review: 'CHECK',
+    done: 'DONE',
+    error: 'ERROR'
+  };
+
+  var state = {
+    tasks: [],
+    orcaOverview: {
+      projects: [],
+      inboxQuestions: [],
+      totalProjects: 0,
+      activeAgents: 0,
+      attentionCount: 0,
+      updatedAt: ''
+    },
+    runner: {
+      connected: false,
+      hostname: null,
+      orcaReady: false,
+      ghReady: false,
+      installedAgents: []
+    },
+    settings: {
+      autoDetectEnabled: true,
+      autoDetectDelaySeconds: 4,
+      defaultAgent: 'antigravity',
+      defaultMaxIterations: 3
+    },
+    wsConnected: false,
+    loaded: false,
+    filter: 'all',
+    searchOpen: false,
+    search: '',
+    expandedQuestionKey: null,
+    transcriptCache: {},
+    transcriptLoading: {},
+    replyDrafts: {},
+    sendingKey: null,
+    showIdleProjects: false,
+    modal: null,
+    taskDetail: null,
+    taskDetailLoading: false,
+    modalLaunchDraft: '',
+    modalReplyDraft: '',
+    modalFeedbackDraft: ''
+  };
+
+  var toastTimer = null;
+  var ws = null;
+  var wsReconnectTimer = null;
+  var pollTimer = null;
+
+  // --- Global error safety net (never fail silently to white screen) ---
+  window.onerror = function (msg, url, line) {
+    var el = document.getElementById('error-banner');
+    if (el) {
+      el.style.display = 'block';
+      el.innerHTML = '画面エラー: ' + escapeHtml(String(msg || 'unknown')) + (line ? ' (L' + line + ')' : '');
+    }
+  };
+
+  // --- Pure ES5 helpers ---
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function trimStr(s) {
+    return String(s == null ? '' : s).replace(/^\s+|\s+$/g, '');
+  }
+
+  function truncate(s, maxLen) {
+    var t = trimStr(s).replace(/\s+/g, ' ');
+    if (t.length <= maxLen) return t;
+    return t.slice(0, maxLen - 1) + '…';
+  }
+
+  function parseMs(iso) {
+    if (!iso) return 0;
+    var n = Date.parse(iso);
+    return isNaN(n) ? 0 : n;
+  }
+
+  function hasClass(el, cls) {
+    if (!el) return false;
+    return (' ' + (el.className || '') + ' ').indexOf(' ' + cls + ' ') !== -1;
+  }
+
+  function addClass(el, cls) {
+    if (!el || hasClass(el, cls)) return;
+    el.className = trimStr((el.className || '') + ' ' + cls);
+  }
+
+  function removeClass(el, cls) {
+    if (!el) return;
+    var next = (' ' + (el.className || '') + ' ').replace(new RegExp('\\s+' + cls + '(?=\\s)', 'g'), '');
+    el.className = trimStr(next);
+  }
+
+  function findAttrNode(node, attrName) {
+    var cur = node;
+    while (cur && cur !== document && cur.nodeType === 1) {
+      if (cur.getAttribute && cur.getAttribute(attrName) !== null) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  function isTextInputFocused(container) {
+    var active = document.activeElement;
+    if (!active || !container) return false;
+    var tag = (active.tagName || '').toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+    var cur = active;
+    while (cur) {
+      if (cur === container) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function showToast(text, isError) {
+    var el = document.getElementById('toast');
+    if (!el) return;
+    el.innerHTML = escapeHtml(text);
+    if (isError) {
+      addClass(el, 'is-error');
+    } else {
+      removeClass(el, 'is-error');
+    }
+    el.style.display = 'block';
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      el.style.display = 'none';
+    }, 3600);
+  }
+
+  // --- XMLHttpRequest JSON helper (iOS 9 native) ---
+  function apiRequest(method, path, bodyObj, cb) {
+    var xhr = new XMLHttpRequest();
+    xhr.open(method, path, true);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      var parsed = {};
+      try {
+        if (xhr.responseText) parsed = JSON.parse(xhr.responseText);
+      } catch (e) {
+        parsed = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        cb(null, parsed);
+      } else {
+        var errMsg = parsed && parsed.error ? parsed.error : 'HTTP ' + xhr.status;
+        cb(new Error(errMsg), parsed);
+      }
+    };
+    xhr.onerror = function () {
+      cb(new Error('ネットワーク接続エラー'), null);
+    };
+    try {
+      xhr.send(bodyObj !== null && bodyObj !== undefined ? JSON.stringify(bodyObj) : null);
+    } catch (e) {
+      cb(e, null);
+    }
+  }
+
+  // --- Theme toggle ---
+  function isDarkTheme() {
+    return hasClass(document.documentElement, 'theme-dark');
+  }
+
+  function updateThemeButton() {
+    var btn = document.getElementById('btn-theme');
+    if (!btn) return;
+    btn.innerHTML = isDarkTheme() ? '☀' : '☾';
+  }
+
+  function toggleTheme() {
+    var nextDark = !isDarkTheme();
+    if (nextDark) {
+      addClass(document.documentElement, 'theme-dark');
+    } else {
+      removeClass(document.documentElement, 'theme-dark');
+    }
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem('todoo-theme', nextDark ? 'dark' : 'light');
+      }
+    } catch (e) {}
+    updateThemeButton();
+  }
+
+  // --- Data helpers ---
+  function getOrcaAgentMap() {
+    var map = {};
+    var projects = (state.orcaOverview && state.orcaOverview.projects) || [];
+    for (var i = 0; i < projects.length; i++) {
+      var proj = projects[i];
+      var wts = proj.worktrees || [];
+      for (var j = 0; j < wts.length; j++) {
+        var wt = wts[j];
+        var agents = wt.agents || [];
+        for (var k = 0; k < agents.length; k++) {
+          var ag = agents[k];
+          if (ag && ag.orcaSessionId) {
+            map[ag.orcaSessionId] = { project: proj, worktree: wt, agent: ag };
+          }
+        }
+      }
+    }
+    return map;
+  }
+
+  function buildBoardData() {
+    var agentMap = getOrcaAgentMap();
+    var taskSessionSet = {};
+    var rows = [];
+    var now = new Date().getTime();
+    var i, j, k;
+
+    for (i = 0; i < state.tasks.length; i++) {
+      var t = state.tasks[i];
+      if (t.orcaSessionId) taskSessionSet[t.orcaSessionId] = true;
+      var linked = t.orcaSessionId ? agentMap[t.orcaSessionId] : null;
+      var hasQuestion =
+        t.status === 'blocked' ||
+        t.status === 'needs_review' ||
+        Boolean(linked && linked.agent && linked.agent.needsAttention);
+      var isActive =
+        Boolean(ACTIVE_STATUSES[t.status]) ||
+        Boolean(t.detectAfter && t.autoWatch && state.settings.autoDetectEnabled);
+      var isDone = t.status === 'done';
+      var updatedAtMs = parseMs(t.updatedAt);
+      var isFreshDone = isDone && now - updatedAtMs < 30 * 60 * 1000;
+      var priority = hasQuestion ? 0 : isActive ? 1 : isFreshDone ? 2 : 3;
+
+      rows.push({
+        key: 'task:' + t.id,
+        priority: priority,
+        updatedAtMs: updatedAtMs,
+        kind: 'task',
+        task: t,
+        project: linked ? linked.project : null,
+        worktree: linked ? linked.worktree : null,
+        agent: linked ? linked.agent : null,
+        hasQuestion: hasQuestion,
+        isActive: isActive,
+        isDone: isDone,
+        isFreshDone: isFreshDone,
+        questionSessionId: t.orcaSessionId || null,
+        questionReplyTarget: (linked && linked.agent && linked.agent.replyTarget) || t.orcaHandle || null,
+        projectLabel: t.targetOrcaRepoName || t.projectSlug || (linked && linked.project ? linked.project.name : null)
+      });
+    }
+
+    var surfaced = {};
+    var projects = (state.orcaOverview && state.orcaOverview.projects) || [];
+    for (i = 0; i < projects.length; i++) {
+      var proj = projects[i];
+      if (proj.name === '~' && !proj.totalAgentCount) continue;
+      var wts = proj.worktrees || [];
+      for (j = 0; j < wts.length; j++) {
+        var wt = wts[j];
+        var agents = wt.agents || [];
+        for (k = 0; k < agents.length; k++) {
+          var ag = agents[k];
+          if (taskSessionSet[ag.orcaSessionId]) continue;
+          var isLive = ag.state === 'working';
+          var agQ = Boolean(ag.needsAttention);
+          if (isLive || agQ) {
+            surfaced[ag.orcaSessionId] = true;
+            rows.push({
+              key: 'orca:' + ag.orcaSessionId,
+              priority: agQ ? 0 : 1,
+              updatedAtMs: ag.updatedAt || wt.lastActivityAt || 0,
+              kind: 'orca_live',
+              task: null,
+              project: proj,
+              worktree: wt,
+              agent: ag,
+              hasQuestion: agQ,
+              isActive: isLive,
+              isDone: false,
+              isFreshDone: false,
+              questionSessionId: ag.orcaSessionId,
+              questionReplyTarget: ag.replyTarget || null,
+              projectLabel: proj.name
+            });
+          }
+        }
+      }
+    }
+
+    rows.sort(function (a, b) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+
+    var inbox = (state.orcaOverview && state.orcaOverview.inboxQuestions) || [];
+    var counts = {
+      all: rows.length,
+      question: inbox.length,
+      active: 0,
+      done: 0
+    };
+    for (i = 0; i < rows.length; i++) {
+      if (rows[i].hasQuestion) counts.question++;
+      if (rows[i].isActive) counts.active++;
+      if (rows[i].isDone) counts.done++;
+    }
+
+    var q = trimStr(state.search).toLowerCase();
+    var filtered = [];
+    for (i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (state.filter === 'question' && !r.hasQuestion) continue;
+      if (state.filter === 'active' && !r.isActive) continue;
+      if (state.filter === 'done' && !r.isDone) continue;
+      if (q) {
+        var hay = [
+          r.task ? r.task.title : '',
+          r.task ? r.task.memo : '',
+          r.projectLabel || '',
+          r.agent ? r.agent.title : '',
+          r.agent ? r.agent.lastAssistantMessage : ''
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (hay.indexOf(q) === -1) continue;
+      }
+      filtered.push(r);
+    }
+
+    var idleProjects = [];
+    for (i = 0; i < projects.length; i++) {
+      var p = projects[i];
+      if (p.name === '~' && !p.totalAgentCount) continue;
+      var hasUnshown = false;
+      var pwts = p.worktrees || [];
+      for (j = 0; j < pwts.length; j++) {
+        var pagents = pwts[j].agents || [];
+        for (k = 0; k < pagents.length; k++) {
+          if (!surfaced[pagents[k].orcaSessionId]) {
+            hasUnshown = true;
+            break;
+          }
+        }
+        if (hasUnshown) break;
+      }
+      if (hasUnshown || !p.totalAgentCount) {
+        idleProjects.push(p);
+      }
+    }
+
+    return {
+      rows: filtered,
+      allRows: rows,
+      counts: counts,
+      idleProjects: idleProjects,
+      inbox: inbox
+    };
+  }
+
+  function findRowByKey(key) {
+    var data = buildBoardData();
+    for (var i = 0; i < data.allRows.length; i++) {
+      if (data.allRows[i].key === key) return data.allRows[i];
+    }
+    return null;
+  }
+
+  function findProjectById(repoId) {
+    var projects = (state.orcaOverview && state.orcaOverview.projects) || [];
+    for (var i = 0; i < projects.length; i++) {
+      if (projects[i].repoId === repoId) return projects[i];
+    }
+    return null;
+  }
+
+  // --- Render Header & Composer Hint ---
+  function renderHeader() {
+    var dot = document.getElementById('runner-dot');
+    var label = document.getElementById('runner-label');
+    var wsBadge = document.getElementById('ws-badge');
+    var btnAuto = document.getElementById('btn-auto');
+    var autoLabel = document.getElementById('auto-label');
+    var hint = document.getElementById('composer-hint');
+
+    if (dot && label) {
+      removeClass(dot, 'dot-ok');
+      removeClass(dot, 'dot-warn');
+      removeClass(dot, 'dot-off');
+      if (state.runner && state.runner.connected) {
+        if (state.runner.orcaReady) {
+          addClass(dot, 'dot-ok');
+          label.innerHTML = escapeHtml((state.runner.hostname || 'TUF01') + ' · ORCA');
+        } else {
+          addClass(dot, 'dot-warn');
+          label.innerHTML = escapeHtml((state.runner.hostname || 'TUF01') + ' · WAIT');
+        }
+      } else {
+        addClass(dot, 'dot-off');
+        label.innerHTML = 'OFFLINE';
+      }
+    }
+
+    if (wsBadge) {
+      wsBadge.style.display = state.loaded && !state.wsConnected ? 'inline-block' : 'none';
+    }
+
+    if (btnAuto && autoLabel) {
+      if (state.settings && state.settings.autoDetectEnabled) {
+        addClass(btnAuto, 'is-on');
+        autoLabel.innerHTML = '自動検知 ON';
+      } else {
+        removeClass(btnAuto, 'is-on');
+        autoLabel.innerHTML = '自動検知 OFF';
+      }
+    }
+
+    if (hint) {
+      if (state.settings && state.settings.autoDetectEnabled) {
+        hint.innerHTML =
+          '自動検知 ON · メモ追加の約' +
+          escapeHtml(state.settings.autoDetectDelaySeconds || 4) +
+          '秒後に自動でプロジェクト振り分け〜仕様化します';
+      } else {
+        hint.innerHTML = '自動検知 OFF · 追加されたメモは下書きとして保存されます';
+      }
+    }
+  }
+
+  // --- Render Board ---
+  function renderQuestionDrawerHtml(row) {
+    var sessionId = row.questionSessionId;
+    var projectName = row.projectLabel || 'Orca';
+    var cached = sessionId ? state.transcriptCache[sessionId] : null;
+    var loading = sessionId ? Boolean(state.transcriptLoading[sessionId]) : false;
+    var effectiveQ = (cached && cached.extractedQuestion) || (row.agent && row.agent.extractedQuestion) || null;
+    var fallbackText = '';
+    if (cached && cached.entries && cached.entries.length > 0) {
+      for (var i = cached.entries.length - 1; i >= 0; i--) {
+        var e = cached.entries[i];
+        if (e.kind === 'message' && e.role === 'assistant' && e.text) {
+          fallbackText = e.text;
+          break;
+        }
+      }
+    }
+    if (!fallbackText && row.agent && row.agent.lastAssistantMessage) {
+      fallbackText = row.agent.lastAssistantMessage;
+    }
+    if (!fallbackText && row.task && row.task.lastError) {
+      fallbackText = row.task.lastError;
+    }
+
+    var summary =
+      (effectiveQ && effectiveQ.summary) ||
+      truncate(fallbackText, 240) ||
+      '確認・選択が必要です';
+
+    var options =
+      effectiveQ && effectiveQ.options && effectiveQ.options.length > 0
+        ? effectiveQ.options
+        : [
+            { label: 'はい、そのまま進めて', value: 'はい、その内容で進めてください。', recommended: true },
+            { label: 'おすすめ案にお任せ', value: 'おすすめ案で進めてください。', recommended: false },
+            { label: 'もう少し詳しく教えて', value: '選択肢と違いをもう少し簡潔に教えてください。', recommended: false }
+          ];
+
+    var sending = state.sendingKey === row.key;
+    var disabledAttr = sending || !state.runner.connected ? ' disabled="disabled"' : '';
+    var draft = state.replyDrafts[row.key] || '';
+
+    var html = [];
+    html.push('<div class="q-drawer">');
+    html.push('<div class="q-drawer-head">');
+    html.push(
+      '<div class="q-drawer-label"><span class="q-badge-sm mono">?</span>' +
+        escapeHtml(projectName) +
+        ' からの質問' +
+        (loading ? '（読込中...）' : '') +
+        '</div>'
+    );
+    html.push(
+      '<button type="button" class="q-close-btn" data-action="toggle-question" data-key="' +
+        escapeHtml(row.key) +
+        '" aria-label="閉じる">✕</button>'
+    );
+    html.push('</div>');
+    html.push('<p class="q-summary">' + escapeHtml(summary) + '</p>');
+
+    for (var j = 0; j < options.length; j++) {
+      var opt = options[j];
+      html.push(
+        '<button type="button" class="q-opt-btn' +
+          (opt.recommended ? ' is-rec' : '') +
+          '" data-action="send-option" data-key="' +
+          escapeHtml(row.key) +
+          '" data-value="' +
+          escapeHtml(opt.value) +
+          '"' +
+          disabledAttr +
+          '>' +
+          escapeHtml(opt.label) +
+          (opt.recommended ? '<span class="q-rec-tag mono">おすすめ</span>' : '') +
+          '</button>'
+      );
+    }
+
+    html.push('<div class="q-reply-row">');
+    html.push(
+      '<input type="text" class="q-reply-input" data-draft-key="' +
+        escapeHtml(row.key) +
+        '" value="' +
+        escapeHtml(draft) +
+        '" placeholder="別の言葉で答える場合はここに入力"' +
+        disabledAttr +
+        ' />'
+    );
+    html.push(
+      '<button type="button" class="q-send-btn" data-action="send-custom-reply" data-key="' +
+        escapeHtml(row.key) +
+        '"' +
+        disabledAttr +
+        '>' +
+        (sending ? '送信中' : '送信') +
+        '</button>'
+    );
+    html.push(
+      '<button type="button" class="q-full-btn" data-action="open-row-detail" data-key="' +
+        escapeHtml(row.key) +
+        '">会話全文</button>'
+    );
+    html.push('</div>');
+    html.push('</div>');
+    return html.join('');
+  }
+
+  function renderBoard(force) {
+    var root = document.getElementById('board-root');
+    if (!root) return;
+    // Do not disrupt keyboard focus inside board inputs during background ticks
+    if (!force && isTextInputFocused(root)) {
+      return;
+    }
+
+    if (!state.loaded) {
+      root.innerHTML = '<div class="loading-box">読み込み中...</div>';
+      return;
+    }
+
+    var data = buildBoardData();
+    var html = [];
+    var i;
+
+    // 1. Inbox Questions (if any)
+    for (i = 0; i < data.inbox.length; i++) {
+      var iq = data.inbox[i];
+      var iKey = 'inbox:' + iq.id;
+      var iDraft = state.replyDrafts[iKey] || '';
+      html.push('<div class="row-card is-question">');
+      html.push('<div class="q-drawer" style="border-top:0;">');
+      html.push(
+        '<div class="q-drawer-label"><span class="q-badge-sm mono">?</span>' +
+          escapeHtml(iq.subject || 'Orca からの質問') +
+          '</div>'
+      );
+      html.push('<p class="q-summary" style="margin-top:8px;">' + escapeHtml(iq.body || '') + '</p>');
+      html.push('<div class="q-reply-row">');
+      html.push(
+        '<input type="text" class="q-reply-input" data-draft-key="' +
+          escapeHtml(iKey) +
+          '" value="' +
+          escapeHtml(iDraft) +
+          '" placeholder="回答を入力..." />'
+      );
+      html.push(
+        '<button type="button" class="q-send-btn" data-action="reply-inbox" data-inbox-id="' +
+          escapeHtml(iq.id) +
+          '">返信</button>'
+      );
+      html.push('</div>');
+      html.push('</div>');
+      html.push('</div>');
+    }
+
+    // 2. Filter Bar
+    html.push('<div class="filter-bar">');
+    html.push('<div class="filter-pills">');
+    var filters = [
+      { id: 'all', label: 'すべて', count: data.counts.all },
+      { id: 'question', label: '? 質問', count: data.counts.question, alert: data.counts.question > 0 },
+      { id: 'active', label: '進行中', count: data.counts.active },
+      { id: 'done', label: 'Done', count: data.counts.done }
+    ];
+    for (i = 0; i < filters.length; i++) {
+      var f = filters[i];
+      var cls = 'filter-pill';
+      if (state.filter === f.id) {
+        cls += ' is-active';
+      } else if (f.alert) {
+        cls += ' is-alert';
+      }
+      html.push(
+        '<button type="button" class="' +
+          cls +
+          '" data-action="set-filter" data-filter="' +
+          f.id +
+          '">' +
+          escapeHtml(f.label) +
+          '<span class="filter-count mono">' +
+          f.count +
+          '</span></button>'
+      );
+    }
+    html.push('</div>');
+    html.push(
+      '<button type="button" class="filter-pill" data-action="toggle-search">' +
+        (state.searchOpen ? '検索を閉じる' : '検索') +
+        '</button>'
+    );
+    html.push('</div>');
+
+    if (state.searchOpen) {
+      html.push('<div class="search-box">');
+      html.push(
+        '<input type="text" id="board-search-input" class="search-input" value="' +
+          escapeHtml(state.search) +
+          '" placeholder="メモやプロジェクト名で絞り込み..." />'
+      );
+      html.push('</div>');
+    }
+
+    // 3. Board Rows
+    if (data.rows.length === 0) {
+      html.push(
+        '<div class="empty-box">' +
+          (state.filter === 'all' && !state.search
+            ? '上の欄にアイデアを書くだけで、自動で仕様決定・プロジェクト作成・開発・テストまで進みます。'
+            : '該当する項目はありません。') +
+          '</div>'
+      );
+    } else {
+      for (i = 0; i < data.rows.length; i++) {
+        var row = data.rows[i];
+        var isExpanded = state.expandedQuestionKey === row.key;
+        var cardCls = 'row-card';
+        if (row.hasQuestion) cardCls += ' is-question';
+        else if (row.isFreshDone) cardCls += ' is-fresh-done';
+
+        var title = row.task
+          ? row.task.title || truncate(row.task.memo, 60)
+          : row.agent
+            ? row.agent.title || row.projectLabel || 'Orca セッション'
+            : '項目';
+
+        var subText = '';
+        if (row.hasQuestion && row.agent && row.agent.lastAssistantMessage) {
+          subText = truncate(row.agent.lastAssistantMessage, 90);
+        } else if (row.task) {
+          if (row.task.lastError) {
+            subText = truncate(row.task.lastError, 90);
+          } else if (row.task.triageNote) {
+            subText = truncate(row.task.triageNote, 90);
+          } else if (row.task.memo && row.task.memo !== row.task.title) {
+            subText = truncate(row.task.memo, 90);
+          }
+        } else if (row.agent && row.agent.lastAssistantMessage) {
+          subText = truncate(row.agent.lastAssistantMessage, 90);
+        }
+
+        var iconCls = 'row-icon-btn mono';
+        var iconText = '·';
+        var pillCls = 'status-pill mono';
+        var pillText = 'MEMO';
+
+        if (row.hasQuestion) {
+          iconCls += ' is-question';
+          iconText = '?';
+        } else if (row.isDone) {
+          iconCls += ' is-done';
+          iconText = '✓';
+          pillCls += ' is-done';
+          pillText = 'DONE';
+        } else if (row.task && row.task.status === 'error') {
+          iconCls += ' is-error';
+          iconText = '!';
+          pillCls += ' is-error';
+          pillText = 'ERROR';
+        } else if (row.isActive) {
+          iconCls += ' is-active';
+          iconText = '…';
+          pillCls += ' is-active';
+          if (row.task) {
+            var code = STATUS_CODE[row.task.status] || 'RUN';
+            pillText =
+              row.task.currentIteration > 0
+                ? code + ' ' + row.task.currentIteration + '/' + row.task.maxIterations
+                : code;
+          } else {
+            pillText = 'RUN';
+          }
+        } else if (row.task) {
+          pillText = STATUS_CODE[row.task.status] || 'MEMO';
+        }
+
+        html.push('<div class="' + cardCls + '">');
+        html.push('<div class="row-main">');
+
+        html.push(
+          '<button type="button" class="' +
+            iconCls +
+            '" data-action="' +
+            (row.hasQuestion ? 'toggle-question' : 'open-row-detail') +
+            '" data-key="' +
+            escapeHtml(row.key) +
+            '">' +
+            iconText +
+            '</button>'
+        );
+
+        html.push(
+          '<button type="button" class="row-body-btn" data-action="open-row-detail" data-key="' +
+            escapeHtml(row.key) +
+            '">'
+        );
+        html.push('<div class="row-title">' + escapeHtml(title) + '</div>');
+        if (row.projectLabel || subText) {
+          html.push('<div class="row-meta">');
+          if (row.projectLabel) {
+            html.push('<span class="proj-tag mono">' + escapeHtml(row.projectLabel) + '</span>');
+          }
+          if (subText) {
+            html.push('<span>' + escapeHtml(subText) + '</span>');
+          }
+          html.push('</div>');
+        }
+        html.push('</button>');
+
+        if (row.hasQuestion) {
+          html.push(
+            '<button type="button" class="row-action-btn" data-action="toggle-question" data-key="' +
+              escapeHtml(row.key) +
+              '">' +
+              (isExpanded ? '? 閉じる' : '? 答える') +
+              '</button>'
+          );
+        } else {
+          html.push('<span class="' + pillCls + '">' + escapeHtml(pillText) + '</span>');
+        }
+
+        html.push('</div>');
+
+        if (row.hasQuestion && isExpanded) {
+          html.push(renderQuestionDrawerHtml(row));
+        }
+        html.push('</div>');
+      }
+    }
+
+    // 4. Collapsible Idle Orca Projects
+    if (data.idleProjects.length > 0) {
+      html.push('<div class="idle-wrap">');
+      html.push(
+        '<button type="button" class="idle-toggle" data-action="toggle-idle">' +
+          '<span>' +
+          (state.showIdleProjects ? '▾ ' : '▸ ') +
+          '待機中の Orca プロジェクト</span>' +
+          '<span class="mono">' +
+          data.idleProjects.length +
+          '</span>' +
+          '</button>'
+      );
+      if (state.showIdleProjects) {
+        html.push('<div class="idle-list">');
+        for (i = 0; i < data.idleProjects.length; i++) {
+          var ip = data.idleProjects[i];
+          html.push(
+            '<button type="button" class="idle-item" data-action="open-project" data-repo-id="' +
+              escapeHtml(ip.repoId) +
+              '">'
+          );
+          html.push('<div>');
+          html.push('<div class="idle-name">' + escapeHtml(ip.name) + '</div>');
+          if (ip.description) {
+            html.push('<div class="idle-desc">' + escapeHtml(truncate(ip.description, 88)) + '</div>');
+          }
+          html.push('</div>');
+          html.push('<span class="mono" style="margin-left:10px;">›</span>');
+          html.push('</button>');
+        }
+        html.push('</div>');
+      }
+      html.push('</div>');
+    }
+
+    root.innerHTML = html.join('');
+  }
+
+  // --- Render Detail Modal ---
+  function renderModal(force) {
+    var backdrop = document.getElementById('modal-backdrop');
+    var panel = document.getElementById('modal-panel');
+    if (!backdrop || !panel) return;
+
+    if (!state.modal) {
+      backdrop.style.display = 'none';
+      panel.innerHTML = '';
+      return;
+    }
+
+    if (!force && isTextInputFocused(panel)) {
+      return;
+    }
+
+    backdrop.style.display = 'block';
+    var html = [];
+    var i;
+
+    if (state.modal.kind === 'task') {
+      var detail = state.taskDetail;
+      var task = detail || findTaskById(state.modal.taskId);
+      if (!task) {
+        panel.innerHTML =
+          '<div class="modal-head"><h2 class="modal-title">タスク</h2><button type="button" class="modal-close" data-action="close-modal">✕</button></div><div class="modal-body">読み込み中...</div>';
+        return;
+      }
+      var isRunning = Boolean(ACTIVE_STATUSES[task.status]);
+
+      html.push('<div class="modal-head">');
+      html.push('<h2 class="modal-title">' + escapeHtml(task.title || truncate(task.memo, 50)) + '</h2>');
+      html.push('<button type="button" class="modal-close" data-action="close-modal">✕</button>');
+      html.push('</div>');
+
+      html.push('<div class="modal-body">');
+
+      html.push('<div class="detail-actions">');
+      if (!isRunning) {
+        html.push(
+          '<button type="button" class="action-btn is-primary" data-action="task-start" data-task-id="' +
+            escapeHtml(task.id) +
+            '">今すぐ実行</button>'
+        );
+      } else {
+        html.push(
+          '<button type="button" class="action-btn" data-action="task-cancel" data-task-id="' +
+            escapeHtml(task.id) +
+            '">停止</button>'
+        );
+      }
+      if (task.status !== 'done') {
+        html.push(
+          '<button type="button" class="action-btn" data-action="task-done" data-task-id="' +
+            escapeHtml(task.id) +
+            '">Doneにする</button>'
+        );
+      }
+      if (task.orcaSessionId) {
+        html.push(
+          '<button type="button" class="action-btn" data-action="open-session" data-session-id="' +
+            escapeHtml(task.orcaSessionId) +
+            '" data-project-name="' +
+            escapeHtml(task.targetOrcaRepoName || task.projectSlug || 'Orca') +
+            '">Orca会話を開く</button>'
+        );
+      }
+      html.push(
+        '<button type="button" class="action-btn is-danger" data-action="task-delete" data-task-id="' +
+          escapeHtml(task.id) +
+          '">削除</button>'
+      );
+      html.push('</div>');
+
+      html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">元のメモ</div>');
+      html.push('<pre class="detail-pre">' + escapeHtml(task.memo) + '</pre>');
+      html.push('</div>');
+
+      if (task.lastError) {
+        html.push('<div class="detail-section">');
+        html.push('<div class="detail-label">ステータス / メッセージ</div>');
+        html.push('<pre class="detail-pre">' + escapeHtml(task.lastError) + '</pre>');
+        html.push('</div>');
+      }
+
+      if (task.specMarkdown) {
+        html.push('<div class="detail-section">');
+        html.push('<div class="detail-label">仕様書 (SPEC)</div>');
+        html.push('<pre class="detail-pre">' + escapeHtml(task.specMarkdown) + '</pre>');
+        html.push('</div>');
+      }
+
+      // Additional spec feedback
+      html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">追加の要望・仕様フィードバック</div>');
+      html.push('<div class="q-reply-row">');
+      html.push(
+        '<input type="text" class="q-reply-input" id="modal-feedback-input" value="' +
+          escapeHtml(state.modalFeedbackDraft) +
+          '" placeholder="例: 完了ボタンをもっと大きくして" />'
+      );
+      html.push(
+        '<button type="button" class="q-send-btn" data-action="task-feedback" data-task-id="' +
+          escapeHtml(task.id) +
+          '">送る</button>'
+      );
+      html.push('</div>');
+      html.push('</div>');
+
+      if (detail && detail.events && detail.events.length > 0) {
+        html.push('<div class="detail-section">');
+        html.push('<div class="detail-label">最近のイベント</div>');
+        var evs = detail.events.slice(-12).reverse();
+        for (i = 0; i < evs.length; i++) {
+          html.push(
+            '<div class="chat-item"><div class="chat-role mono">' +
+              escapeHtml(evs[i].phase || 'event') +
+              '</div>' +
+              escapeHtml(evs[i].message) +
+              '</div>'
+          );
+        }
+        html.push('</div>');
+      }
+
+      html.push('</div>');
+    } else if (state.modal.kind === 'session') {
+      var sid = state.modal.sessionId;
+      var pname = state.modal.projectName || 'Orca';
+      var tr = state.transcriptCache[sid];
+      var loadingTr = Boolean(state.transcriptLoading[sid]);
+
+      html.push('<div class="modal-head">');
+      html.push('<h2 class="modal-title">' + escapeHtml(pname) + ' · 会話</h2>');
+      html.push('<button type="button" class="modal-close" data-action="close-modal">✕</button>');
+      html.push('</div>');
+
+      html.push('<div class="modal-body">');
+
+      html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">返信・追加指示を送る</div>');
+      html.push('<div class="q-reply-row">');
+      html.push(
+        '<input type="text" class="q-reply-input" id="modal-reply-input" value="' +
+          escapeHtml(state.modalReplyDraft) +
+          '" placeholder="Orcaエージェントに返信..." />'
+      );
+      html.push(
+        '<button type="button" class="q-send-btn" data-action="modal-send-reply" data-session-id="' +
+          escapeHtml(sid) +
+          '">送信</button>'
+      );
+      html.push('</div>');
+      html.push('</div>');
+
+      html.push('<div class="detail-section">');
+      html.push(
+        '<div class="detail-label">会話履歴' + (loadingTr ? '（読込中...）' : '') + '</div>'
+      );
+      if (tr && tr.entries && tr.entries.length > 0) {
+        for (i = 0; i < tr.entries.length; i++) {
+          var ent = tr.entries[i];
+          if (ent.kind !== 'message' || !ent.text) continue;
+          var isUser = ent.role === 'user';
+          html.push('<div class="chat-item' + (isUser ? ' is-user' : '') + '">');
+          html.push('<div class="chat-role">' + (isUser ? 'あなた' : 'Orca') + '</div>');
+          html.push(escapeHtml(ent.text));
+          html.push('</div>');
+        }
+      } else if (!loadingTr) {
+        html.push('<div class="empty-box">表示できる会話メッセージがありません。</div>');
+      }
+      html.push('</div>');
+      html.push('</div>');
+    } else if (state.modal.kind === 'project') {
+      var proj = findProjectById(state.modal.repoId);
+      html.push('<div class="modal-head">');
+      html.push('<h2 class="modal-title">' + escapeHtml(proj ? proj.name : 'プロジェクト') + '</h2>');
+      html.push('<button type="button" class="modal-close" data-action="close-modal">✕</button>');
+      html.push('</div>');
+
+      html.push('<div class="modal-body">');
+      if (proj) {
+        if (proj.description) {
+          html.push('<div class="detail-section">');
+          html.push('<div class="detail-label">概要</div>');
+          html.push('<pre class="detail-pre">' + escapeHtml(proj.description) + '</pre>');
+          html.push('</div>');
+        }
+
+        // Sessions in this project
+        var wts = proj.worktrees || [];
+        var firstWtId = wts.length > 0 ? wts[0].worktreeId : null;
+        var hasSessions = false;
+        html.push('<div class="detail-section">');
+        html.push('<div class="detail-label">セッション</div>');
+        for (i = 0; i < wts.length; i++) {
+          var ags = wts[i].agents || [];
+          for (var j = 0; j < ags.length; j++) {
+            hasSessions = true;
+            var ag = ags[j];
+            html.push(
+              '<button type="button" class="q-opt-btn" data-action="open-session" data-session-id="' +
+                escapeHtml(ag.orcaSessionId) +
+                '" data-project-name="' +
+                escapeHtml(proj.name) +
+                '">' +
+                escapeHtml(ag.title || ag.orcaSessionId) +
+                '<span class="q-rec-tag mono">' +
+                escapeHtml(ag.state || '') +
+                '</span></button>'
+            );
+          }
+        }
+        if (!hasSessions) {
+          html.push('<div class="detail-label">まだセッションがありません</div>');
+        }
+        html.push('</div>');
+
+        if (firstWtId) {
+          html.push('<div class="detail-section">');
+          html.push('<div class="detail-label">このプロジェクトに新しい指示を送る</div>');
+          html.push('<div class="q-reply-row">');
+          html.push(
+            '<input type="text" class="q-reply-input" id="modal-launch-input" value="' +
+              escapeHtml(state.modalLaunchDraft) +
+              '" placeholder="やりたいこと・修正内容..." />'
+          );
+          html.push(
+            '<button type="button" class="q-send-btn" data-action="launch-session" data-worktree-id="' +
+              escapeHtml(firstWtId) +
+              '">送信</button>'
+          );
+          html.push('</div>');
+          html.push('</div>');
+        }
+      }
+      html.push('</div>');
+    }
+
+    panel.innerHTML = html.join('');
+  }
+
+  function findTaskById(id) {
+    for (var i = 0; i < state.tasks.length; i++) {
+      if (state.tasks[i].id === id) return state.tasks[i];
+    }
+    return null;
+  }
+
+  function renderAll(force) {
+    renderHeader();
+    renderBoard(force);
+    renderModal(force);
+  }
+
+  // --- API Actions ---
+  function loadBootstrap(forceRender) {
+    apiRequest('GET', '/api/bootstrap', null, function (err, data) {
+      if (err || !data) {
+        if (!state.loaded) {
+          showToast('読み込みに失敗しました: ' + (err ? err.message : ''), true);
+        }
+        return;
+      }
+      state.loaded = true;
+      if (data.tasks) state.tasks = data.tasks;
+      if (data.runner) state.runner = data.runner;
+      if (data.settings) state.settings = data.settings;
+      if (data.orcaOverview) state.orcaOverview = data.orcaOverview;
+      renderAll(Boolean(forceRender));
+    });
+  }
+
+  function loadTranscript(sessionId, limit) {
+    if (!sessionId || !state.runner.connected) return;
+    state.transcriptLoading[sessionId] = true;
+    renderBoard(false);
+    renderModal(false);
+    apiRequest(
+      'GET',
+      '/api/orca/sessions/' + encodeURIComponent(sessionId) + '?limit=' + (limit || 20),
+      null,
+      function (err, data) {
+        state.transcriptLoading[sessionId] = false;
+        if (!err && data && data.transcript) {
+          state.transcriptCache[sessionId] = data.transcript;
+        }
+        renderBoard(false);
+        renderModal(false);
+      }
+    );
+  }
+
+  function loadTaskDetail(taskId) {
+    state.taskDetailLoading = true;
+    apiRequest('GET', '/api/tasks/' + encodeURIComponent(taskId), null, function (err, data) {
+      state.taskDetailLoading = false;
+      if (!err && data && data.task) {
+        state.taskDetail = data.task;
+      }
+      renderModal(false);
+    });
+  }
+
+  function createMemo() {
+    var input = document.getElementById('memo-input');
+    var btn = document.getElementById('btn-add');
+    if (!input) return;
+    var text = trimStr(input.value);
+    if (!text) return;
+    if (btn) btn.disabled = true;
+
+    apiRequest(
+      'POST',
+      '/api/tasks',
+      {
+        memo: text,
+        autoStart: false,
+        autoWatch: true
+      },
+      function (err, data) {
+        if (btn) btn.disabled = !trimStr(input.value);
+        if (err) {
+          showToast(err.message || '追加に失敗しました', true);
+          return;
+        }
+        input.value = '';
+        if (btn) btn.disabled = true;
+        if (data && data.task) {
+          upsertTask(data.task);
+          renderBoard(true);
+        }
+        showToast(
+          state.settings.autoDetectEnabled
+            ? 'メモを追加しました（自動振り分け待機中）'
+            : 'メモを追加しました',
+          false
+        );
+      }
+    );
+  }
+
+  function sendQuestionReply(rowKey, messageText) {
+    var row = findRowByKey(rowKey);
+    var text = trimStr(messageText);
+    if (!row || !text || state.sendingKey) return;
+
+    var sessionId = row.questionSessionId;
+    if (!sessionId) {
+      // Fallback: task without Orca session -> send as task feedback
+      if (row.task) {
+        state.sendingKey = rowKey;
+        renderBoard(true);
+        apiRequest(
+          'POST',
+          '/api/tasks/' + encodeURIComponent(row.task.id) + '/feedback',
+          { feedback: text, extraIterations: 2 },
+          function (err) {
+            state.sendingKey = null;
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              state.replyDrafts[rowKey] = '';
+              state.expandedQuestionKey = null;
+              showToast('フィードバックを送信しました', false);
+            }
+            renderBoard(true);
+          }
+        );
+      }
+      return;
+    }
+
+    state.sendingKey = rowKey;
+    renderBoard(true);
+    var cached = state.transcriptCache[sessionId];
+    var target =
+      (cached && cached.replyTarget) ||
+      row.questionReplyTarget ||
+      'orca_session_id:' + sessionId;
+
+    apiRequest(
+      'POST',
+      '/api/orca/sessions/' + encodeURIComponent(sessionId) + '/reply',
+      {
+        message: text,
+        target: target,
+        subject: 'todooからの回答',
+        type: 'dispatch'
+      },
+      function (err) {
+        state.sendingKey = null;
+        if (err) {
+          showToast(err.message, true);
+        } else {
+          state.replyDrafts[rowKey] = '';
+          state.expandedQuestionKey = null;
+          showToast((row.projectLabel || 'Orca') + ' へ回答を送信しました', false);
+          setTimeout(refreshOrca, 1200);
+        }
+        renderBoard(true);
+      }
+    );
+  }
+
+  function refreshOrca() {
+    apiRequest('POST', '/api/orca/refresh', {}, function (err, data) {
+      if (!err && data && data.overview) {
+        state.orcaOverview = data.overview;
+        renderAll(false);
+      } else {
+        loadBootstrap(false);
+      }
+    });
+  }
+
+  function toggleAutoDetect() {
+    var next = !(state.settings && state.settings.autoDetectEnabled);
+    apiRequest('PUT', '/api/settings', { autoDetectEnabled: next }, function (err, data) {
+      if (err) {
+        showToast(err.message, true);
+        return;
+      }
+      if (data && data.settings) state.settings = data.settings;
+      renderHeader();
+      showToast(next ? '自動検知をオンにしました' : '自動検知を一時停止しました', false);
+    });
+  }
+
+  function upsertTask(task) {
+    for (var i = 0; i < state.tasks.length; i++) {
+      if (state.tasks[i].id === task.id) {
+        state.tasks[i] = task;
+        return;
+      }
+    }
+    state.tasks.unshift(task);
+  }
+
+  // --- Live WebSocket + Polling Fallback ---
+  function connectWs() {
+    if (typeof window.WebSocket !== 'function') return;
+    try {
+      var proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      var url = proto + '//' + window.location.host + '/ws/ui';
+      ws = new WebSocket(url);
+
+      ws.onopen = function () {
+        state.wsConnected = true;
+        renderHeader();
+      };
+
+      ws.onmessage = function (ev) {
+        var msg;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch (e) {
+          return;
+        }
+        if (!msg || !msg.type) return;
+        if (msg.type === 'snapshot') {
+          state.loaded = true;
+          if (msg.tasks) state.tasks = msg.tasks;
+          if (msg.runner) state.runner = msg.runner;
+          if (msg.settings) state.settings = msg.settings;
+          if (msg.orcaOverview) state.orcaOverview = msg.orcaOverview;
+          renderAll(false);
+        } else if (msg.type === 'task_updated' && msg.task) {
+          upsertTask(msg.task);
+          if (state.taskDetail && state.taskDetail.id === msg.task.id) {
+            state.taskDetail.status = msg.task.status;
+            state.taskDetail.title = msg.task.title;
+            state.taskDetail.specMarkdown = msg.task.specMarkdown;
+            state.taskDetail.lastError = msg.task.lastError;
+          }
+          renderAll(false);
+        } else if (msg.type === 'task_deleted' && msg.taskId) {
+          var next = [];
+          for (var i = 0; i < state.tasks.length; i++) {
+            if (state.tasks[i].id !== msg.taskId) next.push(state.tasks[i]);
+          }
+          state.tasks = next;
+          if (state.modal && state.modal.kind === 'task' && state.modal.taskId === msg.taskId) {
+            state.modal = null;
+            state.taskDetail = null;
+          }
+          renderAll(false);
+        } else if (msg.type === 'runner_status' && msg.runner) {
+          state.runner = msg.runner;
+          renderHeader();
+        } else if (msg.type === 'orca_overview' && msg.overview) {
+          state.orcaOverview = msg.overview;
+          renderAll(false);
+        } else if (msg.type === 'settings_updated' && msg.settings) {
+          state.settings = msg.settings;
+          renderHeader();
+        }
+      };
+
+      ws.onclose = function () {
+        state.wsConnected = false;
+        renderHeader();
+        if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+        wsReconnectTimer = setTimeout(connectWs, 3500);
+      };
+
+      ws.onerror = function () {
+        try {
+          ws.close();
+        } catch (e) {}
+      };
+    } catch (e) {
+      state.wsConnected = false;
+    }
+  }
+
+  // --- Event Listeners (Delegated for iOS 9 touch reliability) ---
+  function bindEvents() {
+    var memoInput = document.getElementById('memo-input');
+    var btnAdd = document.getElementById('btn-add');
+    var btnAuto = document.getElementById('btn-auto');
+    var btnTheme = document.getElementById('btn-theme');
+    var btnRefresh = document.getElementById('btn-refresh');
+    var backdrop = document.getElementById('modal-backdrop');
+
+    if (memoInput && btnAdd) {
+      memoInput.addEventListener('input', function () {
+        btnAdd.disabled = !trimStr(memoInput.value);
+      });
+      memoInput.addEventListener('keydown', function (e) {
+        if ((e.keyCode === 13 || e.key === 'Enter') && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          createMemo();
+        }
+      });
+      btnAdd.addEventListener('click', createMemo);
+    }
+
+    if (btnAuto) btnAuto.addEventListener('click', toggleAutoDetect);
+    if (btnTheme) btnTheme.addEventListener('click', toggleTheme);
+    if (btnRefresh) {
+      btnRefresh.addEventListener('click', function () {
+        showToast('最新状態を取得しています...', false);
+        refreshOrca();
+      });
+    }
+
+    if (backdrop) {
+      backdrop.addEventListener('click', function (e) {
+        if (e.target === backdrop) {
+          state.modal = null;
+          state.taskDetail = null;
+          renderModal(true);
+        }
+      });
+    }
+
+    // Track input drafts via delegated input listener
+    document.addEventListener('input', function (e) {
+      var t = e.target;
+      if (!t) return;
+      if (t.id === 'board-search-input') {
+        var pos = typeof t.selectionStart === 'number' ? t.selectionStart : t.value.length;
+        state.search = t.value;
+        renderBoard(true);
+        var nextInput = document.getElementById('board-search-input');
+        if (nextInput) {
+          nextInput.focus();
+          try {
+            nextInput.setSelectionRange(pos, pos);
+          } catch (err) {}
+        }
+        return;
+      }
+      if (t.id === 'modal-reply-input') {
+        state.modalReplyDraft = t.value;
+        return;
+      }
+      if (t.id === 'modal-launch-input') {
+        state.modalLaunchDraft = t.value;
+        return;
+      }
+      if (t.id === 'modal-feedback-input') {
+        state.modalFeedbackDraft = t.value;
+        return;
+      }
+      var draftKey = t.getAttribute && t.getAttribute('data-draft-key');
+      if (draftKey) {
+        state.replyDrafts[draftKey] = t.value;
+      }
+    });
+
+    // Submit reply inputs on Enter
+    document.addEventListener('keydown', function (e) {
+      if ((e.keyCode !== 13 && e.key !== 'Enter') || e.isComposing) return;
+      var t = e.target;
+      if (!t || !t.getAttribute) return;
+      var draftKey = t.getAttribute('data-draft-key');
+      if (draftKey) {
+        e.preventDefault();
+        if (draftKey.indexOf('inbox:') === 0) {
+          var inboxId = draftKey.slice(6);
+          var inboxBtn = document.querySelector('[data-action="reply-inbox"][data-inbox-id="' + inboxId + '"]');
+          if (inboxBtn) inboxBtn.click();
+        } else {
+          sendQuestionReply(draftKey, state.replyDrafts[draftKey] || '');
+        }
+        return;
+      }
+      if (t.id === 'modal-reply-input') {
+        e.preventDefault();
+        var rBtn = document.querySelector('[data-action="modal-send-reply"]');
+        if (rBtn) rBtn.click();
+      } else if (t.id === 'modal-launch-input') {
+        e.preventDefault();
+        var lBtn = document.querySelector('[data-action="launch-session"]');
+        if (lBtn) lBtn.click();
+      } else if (t.id === 'modal-feedback-input') {
+        e.preventDefault();
+        var fBtn = document.querySelector('[data-action="task-feedback"]');
+        if (fBtn) fBtn.click();
+      }
+    });
+
+    // Delegated click handler for dynamic board & modal controls
+    document.addEventListener('click', function (e) {
+      var btn = findAttrNode(e.target, 'data-action');
+      if (!btn) return;
+      var action = btn.getAttribute('data-action');
+
+      if (action === 'set-filter') {
+        state.filter = btn.getAttribute('data-filter') || 'all';
+        renderBoard(true);
+      } else if (action === 'toggle-search') {
+        state.searchOpen = !state.searchOpen;
+        if (!state.searchOpen) state.search = '';
+        renderBoard(true);
+      } else if (action === 'toggle-idle') {
+        state.showIdleProjects = !state.showIdleProjects;
+        renderBoard(true);
+      } else if (action === 'toggle-question') {
+        var key = btn.getAttribute('data-key');
+        if (state.expandedQuestionKey === key) {
+          state.expandedQuestionKey = null;
+        } else {
+          state.expandedQuestionKey = key;
+          var row = findRowByKey(key);
+          if (row && row.questionSessionId) {
+            loadTranscript(row.questionSessionId, 12);
+          }
+        }
+        renderBoard(true);
+      } else if (action === 'send-option') {
+        var optKey = btn.getAttribute('data-key');
+        var optVal = btn.getAttribute('data-value');
+        sendQuestionReply(optKey, optVal);
+      } else if (action === 'send-custom-reply') {
+        var repKey = btn.getAttribute('data-key');
+        sendQuestionReply(repKey, state.replyDrafts[repKey] || '');
+      } else if (action === 'reply-inbox') {
+        var inboxId = btn.getAttribute('data-inbox-id');
+        var body = trimStr(state.replyDrafts['inbox:' + inboxId] || '');
+        if (!body) return;
+        apiRequest(
+          'POST',
+          '/api/orca/inbox/' + encodeURIComponent(inboxId) + '/reply',
+          { message: body },
+          function (err) {
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              state.replyDrafts['inbox:' + inboxId] = '';
+              showToast('返信しました', false);
+              setTimeout(refreshOrca, 1000);
+            }
+          }
+        );
+      } else if (action === 'open-row-detail') {
+        var dKey = btn.getAttribute('data-key');
+        var dRow = findRowByKey(dKey);
+        if (!dRow) return;
+        if (dRow.kind === 'task' && dRow.task) {
+          state.modal = { kind: 'task', taskId: dRow.task.id };
+          state.taskDetail = null;
+          state.modalFeedbackDraft = '';
+          renderModal(true);
+          loadTaskDetail(dRow.task.id);
+        } else if (dRow.questionSessionId) {
+          state.modal = {
+            kind: 'session',
+            sessionId: dRow.questionSessionId,
+            projectName: dRow.projectLabel || 'Orca'
+          };
+          state.modalReplyDraft = '';
+          renderModal(true);
+          loadTranscript(dRow.questionSessionId, 30);
+        }
+      } else if (action === 'open-project') {
+        var repoId = btn.getAttribute('data-repo-id');
+        state.modal = { kind: 'project', repoId: repoId };
+        state.modalLaunchDraft = '';
+        renderModal(true);
+      } else if (action === 'open-session') {
+        var sid = btn.getAttribute('data-session-id');
+        var pname = btn.getAttribute('data-project-name') || 'Orca';
+        state.modal = { kind: 'session', sessionId: sid, projectName: pname };
+        state.modalReplyDraft = '';
+        renderModal(true);
+        loadTranscript(sid, 30);
+      } else if (action === 'close-modal') {
+        state.modal = null;
+        state.taskDetail = null;
+        renderModal(true);
+      } else if (action === 'modal-send-reply') {
+        var mSid = btn.getAttribute('data-session-id');
+        var mMsg = trimStr(state.modalReplyDraft);
+        if (!mSid || !mMsg) return;
+        var mTr = state.transcriptCache[mSid];
+        apiRequest(
+          'POST',
+          '/api/orca/sessions/' + encodeURIComponent(mSid) + '/reply',
+          {
+            message: mMsg,
+            target: (mTr && mTr.replyTarget) || 'orca_session_id:' + mSid,
+            subject: 'todooからのメッセージ',
+            type: 'dispatch'
+          },
+          function (err) {
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              state.modalReplyDraft = '';
+              showToast('送信しました', false);
+              renderModal(true);
+              setTimeout(function () {
+                loadTranscript(mSid, 30);
+                refreshOrca();
+              }, 1000);
+            }
+          }
+        );
+      } else if (action === 'launch-session') {
+        var wtId = btn.getAttribute('data-worktree-id');
+        var prompt = trimStr(state.modalLaunchDraft);
+        if (!wtId || !prompt) return;
+        apiRequest(
+          'POST',
+          '/api/orca/worktrees/launch',
+          {
+            worktreeId: wtId,
+            agent: (state.settings && state.settings.defaultAgent) || 'antigravity',
+            prompt: prompt
+          },
+          function (err) {
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              state.modalLaunchDraft = '';
+              state.modal = null;
+              showToast('Orcaへ指示を送信しました', false);
+              renderModal(true);
+              setTimeout(refreshOrca, 1200);
+            }
+          }
+        );
+      } else if (action === 'task-start') {
+        var tid = btn.getAttribute('data-task-id');
+        apiRequest('POST', '/api/tasks/' + encodeURIComponent(tid) + '/start', {}, function (err) {
+          if (err) showToast(err.message, true);
+          else {
+            showToast('実行キューに追加しました', false);
+            loadTaskDetail(tid);
+          }
+        });
+      } else if (action === 'task-cancel') {
+        var cTid = btn.getAttribute('data-task-id');
+        apiRequest('POST', '/api/tasks/' + encodeURIComponent(cTid) + '/cancel', {}, function (err) {
+          if (err) showToast(err.message, true);
+          else {
+            showToast('実行を停止しました', false);
+            loadTaskDetail(cTid);
+          }
+        });
+      } else if (action === 'task-done') {
+        var dTid = btn.getAttribute('data-task-id');
+        apiRequest('POST', '/api/tasks/' + encodeURIComponent(dTid) + '/done', {}, function (err) {
+          if (err) showToast(err.message, true);
+          else {
+            showToast('Doneにしました', false);
+            loadTaskDetail(dTid);
+          }
+        });
+      } else if (action === 'task-delete') {
+        var delTid = btn.getAttribute('data-task-id');
+        if (!window.confirm('このメモを削除しますか？')) return;
+        apiRequest('DELETE', '/api/tasks/' + encodeURIComponent(delTid), null, function (err) {
+          if (err) showToast(err.message, true);
+          else {
+            state.modal = null;
+            state.taskDetail = null;
+            showToast('削除しました', false);
+            renderModal(true);
+            loadBootstrap(true);
+          }
+        });
+      } else if (action === 'task-feedback') {
+        var fTid = btn.getAttribute('data-task-id');
+        var fMsg = trimStr(state.modalFeedbackDraft);
+        if (!fMsg) return;
+        apiRequest(
+          'POST',
+          '/api/tasks/' + encodeURIComponent(fTid) + '/feedback',
+          { feedback: fMsg, extraIterations: 2 },
+          function (err) {
+            if (err) showToast(err.message, true);
+            else {
+              state.modalFeedbackDraft = '';
+              showToast('フィードバックを送信しました', false);
+              renderModal(true);
+              loadTaskDetail(fTid);
+            }
+          }
+        );
+      }
+    });
+
+    window.addEventListener('focus', function () {
+      loadBootstrap(false);
+    });
+  }
+
+  // --- Init ---
+  updateThemeButton();
+  bindEvents();
+  loadBootstrap(true);
+  connectWs();
+  pollTimer = setInterval(function () {
+    if (!state.wsConnected) {
+      loadBootstrap(false);
+    }
+  }, 10000);
+})();

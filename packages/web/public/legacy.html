@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="todoo" />
+    <title>todoo</title>
+    <link rel="stylesheet" href="/legacy.css" />
+    <script>
+      (function () {
+        try {
+          var pref = window.localStorage && window.localStorage.getItem('todoo-theme');
+          if (pref === 'dark') {
+            document.documentElement.className =
+              (document.documentElement.className ? document.documentElement.className + ' ' : '') +
+              'theme-dark';
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <div class="brand">
+            <span class="brand-mark"><span class="brand-dot"></span></span>
+            <span class="brand-name">todoo</span>
+          </div>
+          <span id="runner-pill" class="runner-pill">
+            <span id="runner-dot" class="status-dot dot-off"></span>
+            <span id="runner-label" class="mono">接続中...</span>
+          </span>
+          <span id="ws-badge" class="ws-badge" style="display: none;">再接続中</span>
+        </div>
+        <div class="topbar-right">
+          <button type="button" id="btn-auto" class="top-btn top-btn-auto">
+            <span id="auto-label">自動検知 ...</span>
+          </button>
+          <button
+            type="button"
+            id="btn-theme"
+            class="top-btn top-btn-icon"
+            aria-label="テーマ切替"
+            title="ライト/ダーク切替"
+          >
+            ☾
+          </button>
+          <button
+            type="button"
+            id="btn-refresh"
+            class="top-btn top-btn-icon"
+            aria-label="更新"
+            title="最新状態を取得"
+          >
+            ↻
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="page-wrap">
+      <div id="error-banner" class="error-banner" style="display: none;"></div>
+
+      <!-- Memo composer stays outside dynamic board render so iPad keyboard never loses focus -->
+      <div class="composer-card">
+        <div class="composer-row">
+          <textarea
+            id="memo-input"
+            class="composer-input"
+            rows="2"
+            placeholder="アイデアをメモ書き... プロジェクトは自動で検出し、仕様決定からテストまで進めます"
+          ></textarea>
+          <button type="button" id="btn-add" class="btn-add" disabled="disabled">追加</button>
+        </div>
+        <div class="composer-hint" id="composer-hint">
+          自動検知 ON · メモ追加後に自動でプロジェクト振り分け〜仕様化します
+        </div>
+      </div>
+
+      <!-- Dynamic Live Gate Board rendered by legacy.js -->
+      <div id="board-root">
+        <div class="loading-box">読み込み中...</div>
+      </div>
+    </div>
+
+    <!-- Detail / Full Conversation Modal -->
+    <div id="modal-backdrop" class="modal-backdrop" style="display: none;">
+      <div class="modal-panel" id="modal-panel"></div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast" style="display: none;"></div>
+
+    <script src="/legacy.js"></script>
+  </body>
+</html>
