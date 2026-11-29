@@ -482,6 +482,34 @@ export function App() {
     }
   };
 
+  const handleDismissInbox = async (messageId: string) => {
+    try {
+      const res = await api.dismissOrcaInbox(messageId);
+      setOrcaOverview(res.overview);
+      showToast('質問を無視しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDismissRowQuestion = async (row: BoardRowItem) => {
+    try {
+      if (row.task) {
+        const res = await api.dismissTaskQuestion(row.task.id);
+        setOrcaOverview(res.overview);
+      } else if (row.questionSessionId) {
+        const res = await api.dismissOrcaSession(row.questionSessionId);
+        setOrcaOverview(res.overview);
+      }
+      if (expandedQuestionKey === row.key) {
+        setExpandedQuestionKey(null);
+      }
+      showToast('質問を無視しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
   const withErrorToast = async (fn: () => Promise<unknown>, successText?: string) => {
     try {
       await fn();
@@ -654,6 +682,13 @@ export function App() {
                       <Send className="h-4 w-4" />
                     )}
                     送信
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDismissInbox(q.id)}
+                    className="inline-flex h-11 items-center rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  >
+                    無視
                   </button>
                 </div>
               </div>
@@ -956,20 +991,33 @@ export function App() {
                     {/* Right Status beside Idea (Question `?` button OR crisp status pill) */}
                     <div className="flex shrink-0 items-center gap-2">
                       {row.hasQuestion ? (
-                        <button
-                          type="button"
-                          onClick={toggleQuestion}
-                          className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--alert)] px-3.5 text-[13.5px] font-semibold text-[var(--alert-ink)] transition-colors hover:bg-[var(--alert-hover)]"
-                        >
-                          {isDeviceAction ? (
-                            <MonitorSmartphone className="h-4 w-4" strokeWidth={2.2} />
-                          ) : (
-                            <span className="font-mono-data font-bold">?</span>
-                          )}
-                          <span>
-                            {isQuestionOpen ? '閉じる' : isDeviceAction ? '操作を見る' : '答える'}
-                          </span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={toggleQuestion}
+                            className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--alert)] px-3.5 text-[13.5px] font-semibold text-[var(--alert-ink)] transition-colors hover:bg-[var(--alert-hover)]"
+                          >
+                            {isDeviceAction ? (
+                              <MonitorSmartphone className="h-4 w-4" strokeWidth={2.2} />
+                            ) : (
+                              <span className="font-mono-data font-bold">?</span>
+                            )}
+                            <span>
+                              {isQuestionOpen ? '閉じる' : isDeviceAction ? '操作を見る' : '答える'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDismissRowQuestion(row);
+                            }}
+                            title="この質問を無視する"
+                            className="inline-flex h-11 items-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                          >
+                            無視
+                          </button>
+                        </>
                       ) : row.isDone ? (
                         <button
                           type="button"
@@ -1023,6 +1071,7 @@ export function App() {
                         setExpandedQuestionKey(null);
                         setTimeout(() => void refreshOrcaOverview(), 1000);
                       }}
+                      onDismiss={() => handleDismissRowQuestion(row)}
                       onOpenFullChat={() => {
                         setExpandedQuestionKey(null);
                         if (task) {

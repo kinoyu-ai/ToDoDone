@@ -70,6 +70,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  dismissTaskQuestion: (id: string) =>
+    request<{ task: Task; overview: OrcaOverview }>(`/api/tasks/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   getSettings: () => request<{ settings: AppSettings }>('/api/settings'),
   updateSettings: (patch: Partial<AppSettings>) =>
     request<{ settings: AppSettings }>('/api/settings', {
@@ -100,6 +105,22 @@ export const api = {
   analyzeOrcaSession: (sessionId: string) =>
     request<{ humanAction: HumanActionPlan | null }>(
       `/api/orca/sessions/${encodeURIComponent(sessionId)}/analyze`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
+  dismissOrcaSession: (sessionId: string) =>
+    request<{ ok: boolean; overview: OrcaOverview }>(
+      `/api/orca/sessions/${encodeURIComponent(sessionId)}/dismiss`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
+  dismissOrcaInbox: (messageId: string) =>
+    request<{ ok: boolean; overview: OrcaOverview }>(
+      `/api/orca/inbox/${encodeURIComponent(messageId)}/dismiss`,
       {
         method: 'POST',
         body: '{}',

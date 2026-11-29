@@ -207,7 +207,7 @@ export function createAppServer(options: ServerOptions = {}) {
         return;
       }
 
-      const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(start|feedback|cancel|done|spec))?$/);
+      const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(start|feedback|cancel|done|spec|dismiss))?$/);
       if (taskMatch) {
         const taskId = decodeURIComponent(taskMatch[1]);
         const action = taskMatch[2];
@@ -410,6 +410,32 @@ export function createAppServer(options: ServerOptions = {}) {
           return;
         }
 
+        if (action === 'dismiss' && method === 'POST') {
+          const existing = db.getTask(taskId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'タスクが見つかりません。' });
+            return;
+          }
+          if (existing.orcaSessionId) {
+            hub.dismissOrcaSessionQuestion(existing.orcaSessionId);
+          }
+          const nextStatus =
+            existing.status === 'blocked' || existing.status === 'needs_review'
+              ? existing.localPath || existing.orcaWorktreeId
+                ? 'done'
+                : 'memo_only'
+              : existing.status;
+          const updated = db.patchTask(taskId, {
+            status: nextStatus,
+            lastError: null,
+          })!;
+          const ev = db.addEvent(taskId, 'info', 'dismiss', '質問・要対応ステータスを無視しました。');
+          hub.emitTaskUpdated(updated);
+          hub.emitTaskEvent(ev);
+          sendJson(res, 200, { task: updated, overview: hub.getOrcaOverview() });
+          return;
+        }
+
         if (action === 'spec' && method === 'POST') {
           const existing = db.getTask(taskId);
           if (!existing) {
@@ -486,7 +512,7 @@ export function createAppServer(options: ServerOptions = {}) {
         return;
       }
 
-      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze))?$/);
+      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss))?$/);
       if (orcaSessionMatch) {
         const sessionId = decodeURIComponent(orcaSessionMatch[1]);
         const action = orcaSessionMatch[2];
@@ -506,6 +532,12 @@ export function createAppServer(options: ServerOptions = {}) {
         if (action === 'analyze' && method === 'POST') {
           const plan = await hub.analyzeSessionHumanAction(sessionId, true);
           sendJson(res, 200, { humanAction: plan });
+          return;
+        }
+
+        if (action === 'dismiss' && method === 'POST') {
+          const overview = hub.dismissOrcaSessionQuestion(sessionId);
+          sendJson(res, 200, { ok: true, overview });
           return;
         }
 
@@ -540,14 +572,21 @@ export function createAppServer(options: ServerOptions = {}) {
             sendJson(res, 502, { error: result.detail || 'Orcaセッションへの送信に失敗しました。', result });
             return;
           }
+          hub.clearDismissedOrcaSession(sessionId);
           sendJson(res, 200, { result });
           return;
         }
       }
 
-      const inboxReplyMatch = pathname.match(/^\/api\/orca\/inbox\/([^/]+)\/reply$/);
-      if (inboxReplyMatch && method === 'POST') {
-        const messageId = decodeURIComponent(inboxReplyMatch[1]);
+      const inboxActionMatch = pathname.match(/^\/api\/orca\/inbox\/([^/]+)\/(reply|dismiss)$/);
+      if (inboxActionMatch && method === 'POST') {
+        const messageId = decodeURIComponent(inboxActionMatch[1]);
+        const inboxAction = inboxActionMatch[2];
+        if (inboxAction === 'dismiss') {
+          const overview = hub.dismissInboxQuestion(messageId);
+          sendJson(res, 200, { ok: true, overview });
+          return;
+        }
         const body = await readJsonBody<{ message?: string }>(req);
         const message = body.message?.trim() ?? '';
         if (!message) {

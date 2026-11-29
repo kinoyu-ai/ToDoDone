@@ -203,6 +203,90 @@ test('Server serves legacy.html for iPad mini 1st gen UA and legacy assets stay 
     const html = await res.text();
     assert.ok(html.includes('/legacy.js'));
     assert.ok(!html.includes('type="module"'));
+
+    // Dismiss Orca session question and confirm new replies resurface it
+    app.hub.setOrcaOverview({
+      projects: [
+        {
+          repoId: 'r1',
+          name: 'demo',
+          path: 'D:/AI/Projects/demo',
+          kind: 'git',
+          description: null,
+          remoteUrl: null,
+          activeAgentCount: 0,
+          attentionCount: 1,
+          totalAgentCount: 1,
+          lastActivityAt: 1000,
+          worktrees: [
+            {
+              worktreeId: 'wt1',
+              repoId: 'r1',
+              repo: 'demo',
+              path: 'D:/AI/Projects/demo',
+              branch: 'main',
+              displayName: 'main',
+              workspaceStatus: 'in-progress',
+              comment: '',
+              isMainWorktree: true,
+              isActive: true,
+              unread: true,
+              lastActivityAt: 1000,
+              agents: [
+                {
+                  orcaSessionId: 'sess-1',
+                  kind: 'chat',
+                  agent: 'antigravity',
+                  state: 'done',
+                  worktreeId: 'wt1',
+                  repoId: 'r1',
+                  repo: 'demo',
+                  workspace: 'main',
+                  title: 'Demo',
+                  lastPrompt: null,
+                  lastAssistantMessage: 'A案とB案どちらにしますか？',
+                  replyTarget: 'orca_session_id:sess-1',
+                  canReply: true,
+                  needsAttention: true,
+                  attentionReason: '質問あり',
+                  unread: true,
+                  updatedAt: 1000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      inboxQuestions: [
+        {
+          id: 'inb-1',
+          type: 'question',
+          subject: '確認',
+          body: '進めますか？',
+          from: 'agent',
+          to: 'user',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      totalProjects: 1,
+      activeAgents: 0,
+      attentionCount: 2,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const disRes = await fetch(`${base}/api/orca/sessions/sess-1/dismiss`, { method: 'POST' });
+    assert.equal(disRes.status, 200);
+    const disData = (await disRes.json()) as {
+      overview: { attentionCount: number; projects: Array<{ worktrees: Array<{ agents: Array<{ needsAttention: boolean }> }> }> };
+    };
+    assert.equal(disData.overview.projects[0].worktrees[0].agents[0].needsAttention, false);
+    assert.equal(disData.overview.attentionCount, 1);
+
+    const disInbRes = await fetch(`${base}/api/orca/inbox/inb-1/dismiss`, { method: 'POST' });
+    assert.equal(disInbRes.status, 200);
+    const disInbData = (await disInbRes.json()) as { overview: { attentionCount: number; inboxQuestions: unknown[] } };
+    assert.equal(disInbData.overview.inboxQuestions.length, 0);
+    assert.equal(disInbData.overview.attentionCount, 0);
   } finally {
     await app.stop();
   }

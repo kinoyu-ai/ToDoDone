@@ -126,6 +126,236 @@
     return t.slice(0, maxLen - 1) + '…';
   }
 
+  // --- Pure ES5 XSS-Safe Markdown Renderer (for iPad mini 1st gen Safari) ---
+  function renderInlineMd(rawText) {
+    var codeTokens = [];
+    var text = String(rawText == null ? '' : rawText);
+
+    // 1. Stash inline code spans before HTML escaping / emphasis parsing
+    text = text.replace(/\x60([^\x60]+)\x60/g, function (_, inner) {
+      var idx = codeTokens.length;
+      codeTokens.push('<code class="md-code">' + escapeHtml(inner) + '</code>');
+      return '@@MDCODE' + idx + '@@';
+    });
+
+    // 2. Stash markdown links [label](https://...)
+    var linkTokens = [];
+    text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_, label, url) {
+      var idx = linkTokens.length;
+      linkTokens.push(
+        '<a class="md-link" href="' +
+          escapeHtml(url) +
+          '" target="_blank" rel="noopener noreferrer">' +
+          escapeHtml(label) +
+          '</a>'
+      );
+      return '@@MDLINK' + idx + '@@';
+    });
+
+    // 3. Escape all remaining HTML
+    var out = escapeHtml(text);
+
+    // 4. Auto-link bare http(s) URLs
+    out = out.replace(/(https?:\/\/[^\s<>)」』】、。]+)/g, function (url) {
+      return (
+        '<a class="md-link" href="' +
+        url +
+        '" target="_blank" rel="noopener noreferrer">' +
+        url +
+        '</a>'
+      );
+    });
+
+    // 5. Bold, strikethrough, italic
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+
+    // 6. Restore stashed links and code spans
+    out = out.replace(/@@MDLINK(\d+)@@/g, function (_, n) {
+      return linkTokens[Number(n)] || '';
+    });
+    out = out.replace(/@@MDCODE(\d+)@@/g, function (_, n) {
+      return codeTokens[Number(n)] || '';
+    });
+
+    return out;
+  }
+
+  function isMdTableSep(line) {
+    return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+  }
+
+  function splitMdTableRow(line) {
+    var trimmed = trimStr(line).replace(/^\|/, '').replace(/\|$/, '');
+    var rawCells = trimmed.split('|');
+    var cells = [];
+    for (var i = 0; i < rawCells.length; i++) {
+      cells.push(trimStr(rawCells[i]));
+    }
+    return cells;
+  }
+
+  function renderMarkdown(raw) {
+    var src = String(raw == null ? '' : raw).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    var lines = src.split('\n');
+    var html = [];
+    var i = 0;
+    var fenceRe = /^\x60\x60\x60/;
+
+    while (i < lines.length) {
+      var line = lines[i];
+
+      if (!trimStr(line)) {
+        i++;
+        continue;
+      }
+
+      // Fenced code block
+      if (fenceRe.test(line)) {
+        var codeLines = [];
+        i++;
+        while (i < lines.length && !fenceRe.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        html.push('<pre class="md-pre"><code>' + escapeHtml(codeLines.join('\n')) + '</code></pre>');
+        continue;
+      }
+
+      // Headings
+      var hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        var lvl = hMatch[1].length;
+        var hCls = lvl === 1 ? 'md-h1' : lvl === 2 ? 'md-h2' : 'md-h3';
+        html.push('<div class="' + hCls + '">' + renderInlineMd(hMatch[2]) + '</div>');
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
+        html.push('<hr class="md-hr" />');
+        i++;
+        continue;
+      }
+
+      // Table
+      if (line.indexOf('|') !== -1 && i + 1 < lines.length && isMdTableSep(lines[i + 1])) {
+        var headers = splitMdTableRow(line);
+        i += 2;
+        var tRows = [];
+        while (i < lines.length && lines[i].indexOf('|') !== -1 && trimStr(lines[i])) {
+          tRows.push(splitMdTableRow(lines[i]));
+          i++;
+        }
+        html.push('<div class="md-table-wrap"><table class="md-table"><thead><tr>');
+        for (var hi = 0; hi < headers.length; hi++) {
+          html.push('<th>' + renderInlineMd(headers[hi]) + '</th>');
+        }
+        html.push('</tr></thead><tbody>');
+        for (var ri = 0; ri < tRows.length; ri++) {
+          html.push('<tr>');
+          for (var ci = 0; ci < headers.length; ci++) {
+            html.push('<td>' + renderInlineMd(tRows[ri][ci] || '') + '</td>');
+          }
+          html.push('</tr>');
+        }
+        html.push('</tbody></table></div>');
+        continue;
+      }
+
+      // Blockquote
+      if (/^\s*>\s?/.test(line)) {
+        var qLines = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          qLines.push(renderInlineMd(lines[i].replace(/^\s*>\s?/, '')));
+          i++;
+        }
+        html.push('<blockquote class="md-quote">' + qLines.join('<br />') + '</blockquote>');
+        continue;
+      }
+
+      // Unordered / Checklist
+      if (/^\s*[-*•]\s+/.test(line)) {
+        var listItems = [];
+        var hasChecks = false;
+        while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+          var body = lines[i].replace(/^\s*[-*•]\s+/, '');
+          var chk = body.match(/^\[([ xX])\]\s+(.+)$/);
+          if (chk) {
+            hasChecks = true;
+            var done = chk[1] === 'x' || chk[1] === 'X';
+            listItems.push({ checked: done, content: chk[2] });
+          } else {
+            listItems.push({ checked: null, content: body });
+          }
+          i++;
+        }
+        if (hasChecks) {
+          html.push('<ul class="md-check-list">');
+          for (var li = 0; li < listItems.length; li++) {
+            var it = listItems[li];
+            if (it.checked !== null) {
+              html.push(
+                '<li class="md-check-item"><span class="md-check-box' +
+                  (it.checked ? ' is-done' : '') +
+                  '">' +
+                  (it.checked ? '[✓]' : '[ ]') +
+                  '</span>' +
+                  renderInlineMd(it.content) +
+                  '</li>'
+              );
+            } else {
+              html.push('<li class="md-check-item">• ' + renderInlineMd(it.content) + '</li>');
+            }
+          }
+          html.push('</ul>');
+        } else {
+          html.push('<ul class="md-list">');
+          for (var ui = 0; ui < listItems.length; ui++) {
+            html.push('<li>' + renderInlineMd(listItems[ui].content) + '</li>');
+          }
+          html.push('</ul>');
+        }
+        continue;
+      }
+
+      // Ordered list
+      if (/^\s*\d+[.)]\s+/.test(line)) {
+        html.push('<ol class="md-list">');
+        while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+          var oBody = lines[i].replace(/^\s*\d+[.)]\s+/, '');
+          html.push('<li>' + renderInlineMd(oBody) + '</li>');
+          i++;
+        }
+        html.push('</ol>');
+        continue;
+      }
+
+      // Paragraph
+      var pLines = [];
+      while (
+        i < lines.length &&
+        trimStr(lines[i]) &&
+        !fenceRe.test(lines[i]) &&
+        !/^#{1,4}\s+/.test(lines[i]) &&
+        !/^\s*[-*•]\s+/.test(lines[i]) &&
+        !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+        !/^\s*>\s?/.test(lines[i]) &&
+        !/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(lines[i])
+      ) {
+        pLines.push(renderInlineMd(lines[i]));
+        i++;
+      }
+      html.push('<p class="md-p">' + pLines.join('<br />') + '</p>');
+    }
+
+    return '<div class="md-body">' + html.join('') + '</div>';
+  }
+
   function parseMs(iso) {
     if (!iso) return 0;
     var n = Date.parse(iso);
@@ -658,7 +888,7 @@
     if (headline) {
       html.push('<p class="q-headline">' + escapeHtml(headline) + '</p>');
     }
-    html.push('<p class="q-summary">' + escapeHtml(summary) + '</p>');
+    html.push('<div class="q-summary">' + renderMarkdown(summary) + '</div>');
 
     if (steps.length > 0) {
       html.push('<div class="steps-box">');
@@ -734,6 +964,11 @@
         escapeHtml(row.key) +
         '">会話全文</button>'
     );
+    html.push(
+      '<button type="button" class="q-dismiss-btn" data-action="dismiss-question" data-key="' +
+        escapeHtml(row.key) +
+        '">無視</button>'
+    );
     html.push('</div>');
     html.push('</div>');
     return html.join('');
@@ -768,7 +1003,7 @@
           escapeHtml(iq.subject || 'Orca からの質問') +
           '</div>'
       );
-      html.push('<p class="q-summary" style="margin-top:8px;">' + escapeHtml(iq.body || '') + '</p>');
+      html.push('<div class="q-summary" style="margin-top:8px;">' + renderMarkdown(iq.body || '') + '</div>');
       html.push('<div class="q-reply-row">');
       html.push(
         '<input type="text" class="q-reply-input" data-draft-key="' +
@@ -781,6 +1016,11 @@
         '<button type="button" class="q-send-btn" data-action="reply-inbox" data-inbox-id="' +
           escapeHtml(iq.id) +
           '">返信</button>'
+      );
+      html.push(
+        '<button type="button" class="q-dismiss-btn" data-action="dismiss-inbox" data-inbox-id="' +
+          escapeHtml(iq.id) +
+          '">無視</button>'
       );
       html.push('</div>');
       html.push('</div>');
@@ -964,6 +1204,7 @@
         html.push('</button>');
 
         if (row.hasQuestion) {
+          html.push('<div class="row-actions">');
           html.push(
             '<button type="button" class="row-action-btn" data-action="toggle-question" data-key="' +
               escapeHtml(row.key) +
@@ -973,6 +1214,12 @@
                 : (isDeviceAction ? '⚡ 操作を見る' : '? 答える')) +
               '</button>'
           );
+          html.push(
+            '<button type="button" class="row-dismiss-btn" data-action="dismiss-question" data-key="' +
+              escapeHtml(row.key) +
+              '">無視</button>'
+          );
+          html.push('</div>');
         } else {
           html.push('<span class="' + pillCls + '">' + escapeHtml(pillText) + '</span>');
         }
@@ -1121,7 +1368,7 @@
       if (task.specMarkdown) {
         html.push('<div class="detail-section">');
         html.push('<div class="detail-label">仕様書 (SPEC)</div>');
-        html.push('<pre class="detail-pre">' + escapeHtml(task.specMarkdown) + '</pre>');
+        html.push('<div class="detail-md">' + renderMarkdown(task.specMarkdown) + '</div>');
         html.push('</div>');
       }
 
@@ -1199,7 +1446,7 @@
           var isUser = ent.role === 'user';
           html.push('<div class="chat-item' + (isUser ? ' is-user' : '') + '">');
           html.push('<div class="chat-role">' + (isUser ? 'あなた' : 'Orca') + '</div>');
-          html.push(escapeHtml(ent.text));
+          html.push(renderMarkdown(ent.text));
           html.push('</div>');
         }
       } else if (!loadingTr) {
@@ -1219,7 +1466,7 @@
         if (proj.description) {
           html.push('<div class="detail-section">');
           html.push('<div class="detail-label">概要</div>');
-          html.push('<pre class="detail-pre">' + escapeHtml(proj.description) + '</pre>');
+          html.push('<div class="detail-md">' + renderMarkdown(proj.description) + '</div>');
           html.push('</div>');
         }
 
@@ -1965,6 +2212,52 @@
               showToast('ローカルLLMで必要なアクションを整理しました', false);
             }
             renderBoard(true);
+          }
+        );
+      } else if (action === 'dismiss-question') {
+        var disKey = btn.getAttribute('data-key');
+        var disRow = findRowByKey(disKey);
+        if (!disRow) return;
+        var disPath = disRow.task
+          ? '/api/tasks/' + encodeURIComponent(disRow.task.id) + '/dismiss'
+          : disRow.questionSessionId
+            ? '/api/orca/sessions/' + encodeURIComponent(disRow.questionSessionId) + '/dismiss'
+            : null;
+        if (!disPath) return;
+        apiRequest('POST', disPath, {}, function (err, res) {
+          if (err) {
+            showToast(err.message, true);
+            return;
+          }
+          if (res && res.overview) {
+            state.orcaOverview = res.overview;
+          }
+          if (res && res.task) {
+            upsertTask(res.task);
+          }
+          if (state.expandedQuestionKey === disKey) {
+            state.expandedQuestionKey = null;
+          }
+          showToast('質問を無視しました', false);
+          renderAll(true);
+        });
+      } else if (action === 'dismiss-inbox') {
+        var disInboxId = btn.getAttribute('data-inbox-id');
+        if (!disInboxId) return;
+        apiRequest(
+          'POST',
+          '/api/orca/inbox/' + encodeURIComponent(disInboxId) + '/dismiss',
+          {},
+          function (err, res) {
+            if (err) {
+              showToast(err.message, true);
+              return;
+            }
+            if (res && res.overview) {
+              state.orcaOverview = res.overview;
+            }
+            showToast('質問を無視しました', false);
+            renderAll(true);
           }
         );
       } else if (action === 'toggle-question') {

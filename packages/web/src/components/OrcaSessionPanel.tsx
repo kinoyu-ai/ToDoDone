@@ -23,6 +23,7 @@ import type {
 } from '@tododone/shared';
 import { api } from '../api';
 import { formatRelativeTime } from '../statusMeta';
+import { MarkdownView } from './MarkdownView';
 
 interface OrcaSessionPanelProps {
   project?: OrcaProjectSummary | null;
@@ -520,8 +521,8 @@ export function OrcaSessionPanel({
                     </>
                   )}
                 </div>
-                <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[var(--ink)]">
-                  {block.text}
+                <div className="text-[var(--ink)]">
+                  <MarkdownView text={block.text} />
                 </div>
               </article>
             );

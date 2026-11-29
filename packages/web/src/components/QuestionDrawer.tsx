@@ -25,6 +25,7 @@ interface QuestionDrawerProps {
   fallbackMessage: string | null;
   runnerConnected: boolean;
   onAnswered: () => void;
+  onDismiss?: () => Promise<void> | void;
   onOpenFullChat: () => void;
   onClose: () => void;
   onToast: (text: string, kind?: 'info' | 'error') => void;
@@ -47,6 +48,7 @@ export function QuestionDrawer({
   fallbackMessage,
   runnerConnected,
   onAnswered,
+  onDismiss,
   onOpenFullChat,
   onClose,
   onToast,
@@ -322,14 +324,28 @@ export function QuestionDrawer({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenFullChat}
-          className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
-        >
-          <MessageSquare className="h-4 w-4" strokeWidth={1.75} />
-          <span>会話全文</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenFullChat}
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+          >
+            <MessageSquare className="h-4 w-4" strokeWidth={1.75} />
+            <span>会話全文</span>
+          </button>
+
+          {onDismiss && (
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => void onDismiss()}
+              className="inline-flex h-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)] disabled:opacity-45"
+              title="この質問を無視して一覧から消す（次の返答が来たらまた表示されます）"
+            >
+              無視
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

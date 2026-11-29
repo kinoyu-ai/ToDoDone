@@ -47,6 +47,13 @@ interface CachedHumanAction {
   plan: HumanActionPlan;
 }
 
+interface DismissedQuestionsState {
+  sessions: Record<string, string>;
+  inbox: Record<string, boolean>;
+}
+
+const DISMISSED_KV_KEY = 'dismissed_questions_v1';
+
 export class RealtimeHub {
   private uiClients = new Set<WebSocket>();
   private runnerSocket: WebSocket | null = null;
@@ -62,11 +69,13 @@ export class RealtimeHub {
   private globalLlmBackoffUntil = 0;
   private analysisBusy = false;
   private closed = false;
+  private dismissed: DismissedQuestionsState = { sessions: {}, inbox: {} };
 
   constructor(
     private db: AppDatabase,
     private runnerToken: string,
   ) {
+    this.dismissed = this.loadDismissedState();
     this.uiWss = new WebSocketServer({ noServer: true });
     this.runnerWss = new WebSocketServer({ noServer: true });
 
@@ -180,17 +189,99 @@ export class RealtimeHub {
     return this.orcaOverview;
   }
 
+  private loadDismissedState(): DismissedQuestionsState {
+    try {
+      const raw = this.db.getKv(DISMISSED_KV_KEY);
+      if (!raw) return { sessions: {}, inbox: {} };
+      const parsed = JSON.parse(raw) as Partial<DismissedQuestionsState>;
+      return {
+        sessions: parsed.sessions && typeof parsed.sessions === 'object' ? { ...parsed.sessions } : {},
+        inbox: parsed.inbox && typeof parsed.inbox === 'object' ? { ...parsed.inbox } : {},
+      };
+    } catch {
+      return { sessions: {}, inbox: {} };
+    }
+  }
+
+  private saveDismissedState(): void {
+    try {
+      // Trim unbounded growth while preserving most recent entries
+      const sEntries = Object.entries(this.dismissed.sessions);
+      if (sEntries.length > 300) {
+        this.dismissed.sessions = Object.fromEntries(sEntries.slice(-200));
+      }
+      const iEntries = Object.entries(this.dismissed.inbox);
+      if (iEntries.length > 300) {
+        this.dismissed.inbox = Object.fromEntries(iEntries.slice(-200));
+      }
+      this.db.setKv(DISMISSED_KV_KEY, JSON.stringify(this.dismissed));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  dismissOrcaSessionQuestion(sessionId: string): OrcaOverview {
+    const cleanId = sessionId.startsWith('orca_session_id:')
+      ? sessionId.slice('orca_session_id:'.length)
+      : sessionId;
+    const agent = this.findAgentInOverview(cleanId);
+    const fp = agent ? this.getOverviewFingerprint(agent) : '*';
+    this.dismissed.sessions[cleanId] = fp;
+    this.saveDismissedState();
+    this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
+    this.broadcastUi({ type: 'orca_overview', overview: this.orcaOverview });
+    return this.orcaOverview;
+  }
+
+  clearDismissedOrcaSession(sessionId: string): void {
+    const cleanId = sessionId.startsWith('orca_session_id:')
+      ? sessionId.slice('orca_session_id:'.length)
+      : sessionId;
+    if (this.dismissed.sessions[cleanId]) {
+      delete this.dismissed.sessions[cleanId];
+      this.saveDismissedState();
+    }
+  }
+
+  dismissInboxQuestion(messageId: string): OrcaOverview {
+    this.dismissed.inbox[messageId] = true;
+    this.saveDismissedState();
+    this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
+    this.broadcastUi({ type: 'orca_overview', overview: this.orcaOverview });
+    return this.orcaOverview;
+  }
+
+  private isSessionDismissed(agent: Pick<OrcaAgentSummary, 'orcaSessionId' | 'state' | 'updatedAt' | 'lastAssistantMessage'>): boolean {
+    if (agent.state === 'working') return false;
+    const saved = this.dismissed.sessions[agent.orcaSessionId];
+    if (!saved) return false;
+    return saved === '*' || saved === this.getOverviewFingerprint(agent);
+  }
+
   private getOverviewFingerprint(agent: Pick<OrcaAgentSummary, 'updatedAt' | 'lastAssistantMessage'>): string {
     return hashMessageText(`${agent.updatedAt || 0}:${(agent.lastAssistantMessage ?? '').trim()}`);
   }
 
   private decorateOverviewWithHumanActions(overview: OrcaOverview): OrcaOverview {
-    let totalAttention = overview.inboxQuestions.length;
+    const visibleInbox = overview.inboxQuestions.filter((q) => !this.dismissed.inbox[q.id]);
+    let totalAttention = visibleInbox.length;
     const projects = overview.projects.map((proj) => {
       let projAttention = 0;
       const worktrees = proj.worktrees.map((wt) => {
         const agents = wt.agents.map((agent) => {
           const fp = this.getOverviewFingerprint(agent);
+
+          if (this.isSessionDismissed(agent)) {
+            return {
+              ...agent,
+              needsAttention: false,
+              unread: false,
+              attentionReason: null,
+              humanAction: null,
+              extractedQuestion: null,
+            };
+          }
+
           const cached = this.humanActionCache.get(agent.orcaSessionId);
           const matchesCache =
             cached &&
@@ -224,6 +315,7 @@ export class RealtimeHub {
 
     return {
       ...overview,
+      inboxQuestions: visibleInbox,
       projects,
       attentionCount: totalAttention,
     };
@@ -355,6 +447,7 @@ export class RealtimeHub {
         for (const agent of wt.agents) {
           if (agent.state === 'working') continue;
           if (!agent.lastAssistantMessage || !agent.lastAssistantMessage.trim()) continue;
+          if (this.isSessionDismissed(agent)) continue;
           const isPriority = agent.orcaSessionId === prioritySessionId;
           const isRelevant =
             isPriority ||
