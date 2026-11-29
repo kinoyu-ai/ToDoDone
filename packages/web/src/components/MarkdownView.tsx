@@ -8,7 +8,7 @@ interface MarkdownViewProps {
 function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   const regex =
-    /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*\n]+)\*/g;
+    /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\[([^\]]+)\]\((?:file|conversation):\/\/[^\s)]+\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*\n]+)\*/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -40,18 +40,27 @@ function renderInline(text: string): React.ReactNode[] {
       );
     } else if (match[4] !== undefined) {
       nodes.push(
-        <strong key={key++} className="font-semibold text-[var(--ink)]">
+        <code
+          key={key++}
+          className="font-mono-data rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[0.88em] text-[var(--ink)]"
+        >
           {match[4]}
-        </strong>,
+        </code>,
       );
     } else if (match[5] !== undefined) {
       nodes.push(
-        <del key={key++} className="opacity-70">
+        <strong key={key++} className="font-semibold text-[var(--ink)]">
           {match[5]}
-        </del>,
+        </strong>,
       );
     } else if (match[6] !== undefined) {
-      nodes.push(<em key={key++}>{match[6]}</em>);
+      nodes.push(
+        <del key={key++} className="opacity-70">
+          {match[6]}
+        </del>,
+      );
+    } else if (match[7] !== undefined) {
+      nodes.push(<em key={key++}>{match[7]}</em>);
     }
     lastIndex = regex.lastIndex;
   }

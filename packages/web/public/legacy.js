@@ -138,7 +138,7 @@
       return '@@MDCODE' + idx + '@@';
     });
 
-    // 2. Stash markdown links [label](https://...)
+    // 2. Stash markdown links [label](https://...) and format [label](file:///...) as clean file chips
     var linkTokens = [];
     text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_, label, url) {
       var idx = linkTokens.length;
@@ -150,6 +150,11 @@
           '</a>'
       );
       return '@@MDLINK' + idx + '@@';
+    });
+    text = text.replace(/\[([^\]]+)\]\((?:file|conversation):\/\/[^\s)]+\)/g, function (_, label) {
+      var idx = codeTokens.length;
+      codeTokens.push('<code class="md-code">' + escapeHtml(label) + '</code>');
+      return '@@MDCODE' + idx + '@@';
     });
 
     // 3. Escape all remaining HTML
