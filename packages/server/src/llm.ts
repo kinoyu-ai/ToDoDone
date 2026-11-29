@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import {
   buildHumanActionAnalysisSystemPrompt,
   buildHumanActionAnalysisUserPrompt,
@@ -26,19 +27,40 @@ export function normalizeBaseUrl(baseUrl: string): string {
   return trimmed || 'http://127.0.0.1:1234/v1';
 }
 
-function buildHeaders(apiKey: string): Record<string, string> {
+function resolveEffectiveApiKey(
+  settings: Pick<AppSettings, 'llmBaseUrl' | 'llmApiKey'>,
+): string {
+  const explicit = settings.llmApiKey?.trim();
+  if (explicit) return explicit;
+  // Auto-use local llm-gateway primary key on intel-server when targeting localhost:8083
+  try {
+    const u = new URL(normalizeBaseUrl(settings.llmBaseUrl));
+    const isLocalGateway =
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.port === '8083';
+    const keyPath = process.env.LLM_GATEWAY_KEY_PATH || '/etc/llm-gateway/primary_key';
+    if (isLocalGateway && fs.existsSync(keyPath)) {
+      return fs.readFileSync(keyPath, 'utf8').trim();
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function buildHeaders(settings: Pick<AppSettings, 'llmBaseUrl' | 'llmApiKey'>): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (apiKey.trim()) {
-    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  const key = resolveEffectiveApiKey(settings);
+  if (key) {
+    headers.Authorization = `Bearer ${key}`;
   }
   return headers;
 }
 
 export async function listLlmModels(
   settings: Pick<AppSettings, 'llmBaseUrl' | 'llmApiKey'>,
-  timeoutMs = 10_000,
+  timeoutMs = 15_000,
 ): Promise<LlmModelInfo[]> {
   const url = `${normalizeBaseUrl(settings.llmBaseUrl)}/models`;
   const controller = new AbortController();
@@ -46,7 +68,7 @@ export async function listLlmModels(
   try {
     const res = await fetch(url, {
       method: 'GET',
-      headers: buildHeaders(settings.llmApiKey),
+      headers: buildHeaders(settings),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -92,7 +114,7 @@ export async function callLlmChat(
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: buildHeaders(settings.llmApiKey),
+      headers: buildHeaders(settings),
       body: JSON.stringify({
         model,
         messages,
@@ -131,7 +153,7 @@ export async function testLlmConnection(
         { role: 'system', content: '短く日本語で応答してください。' },
         { role: 'user', content: '疎通テストです。「接続OK」とだけ返してください。' },
       ],
-      30_000,
+      180_000,
     );
     return {
       ok: true,
@@ -179,7 +201,7 @@ export async function analyzeHumanActionViaServer(
       { role: 'system', content: buildHumanActionAnalysisSystemPrompt() },
       { role: 'user', content: buildHumanActionAnalysisUserPrompt(input) },
     ],
-    90_000,
+    180_000,
   );
   const parsed = extractJsonObject<Partial<HumanActionPlan> & Record<string, unknown>>(content);
   const plan = normalizeHumanActionPlan(parsed, hash, input.assistantMessage, model, 'llm');

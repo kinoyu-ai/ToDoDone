@@ -176,9 +176,30 @@ export function SettingsDrawer({
                 />
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {[
-                    { label: 'LM Studio (1234)', url: 'http://127.0.0.1:1234/v1', node: 'runner' as const },
-                    { label: 'Ollama (11434)', url: 'http://127.0.0.1:11434/v1', node: 'runner' as const },
-                    { label: 'intel-server Ollama', url: 'http://127.0.0.1:11434/v1', node: 'server' as const },
+                    {
+                      label: 'ninfer-inkling (intel:8083)',
+                      url: 'http://127.0.0.1:8083/v1',
+                      node: 'server' as const,
+                      model: 'inkling-2-mini',
+                    },
+                    {
+                      label: 'ninfer-27b (intel:8083)',
+                      url: 'http://127.0.0.1:8083/v1',
+                      node: 'server' as const,
+                      model: 'qwen3.8-27b',
+                    },
+                    {
+                      label: 'LM Studio (1234)',
+                      url: 'http://127.0.0.1:1234/v1',
+                      node: 'runner' as const,
+                      model: '',
+                    },
+                    {
+                      label: 'Ollama (11434)',
+                      url: 'http://127.0.0.1:11434/v1',
+                      node: 'runner' as const,
+                      model: '',
+                    },
                   ].map((preset) => (
                     <button
                       key={preset.label}
@@ -186,6 +207,9 @@ export function SettingsDrawer({
                       onClick={() => {
                         update('llmBaseUrl', preset.url);
                         update('llmExecutionNode', preset.node);
+                        if (preset.model !== undefined) {
+                          update('llmModel', preset.model);
+                        }
                       }}
                       className="rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]"
                     >

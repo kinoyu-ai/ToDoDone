@@ -1293,10 +1293,13 @@
 
       html.push('<div class="detail-actions">');
       html.push(
-        '<button type="button" class="action-btn" data-action="settings-preset" data-url="http://127.0.0.1:1234/v1" data-node="runner">LM Studio (TUF01:1234)</button>'
+        '<button type="button" class="action-btn" data-action="settings-preset" data-url="http://127.0.0.1:8083/v1" data-node="server" data-model="inkling-2-mini">ninfer-inkling (intel:8083)</button>'
       );
       html.push(
-        '<button type="button" class="action-btn" data-action="settings-preset" data-url="http://127.0.0.1:11434/v1" data-node="runner">Ollama (TUF01:11434)</button>'
+        '<button type="button" class="action-btn" data-action="settings-preset" data-url="http://127.0.0.1:1234/v1" data-node="runner" data-model="">LM Studio (TUF01:1234)</button>'
+      );
+      html.push(
+        '<button type="button" class="action-btn" data-action="settings-preset" data-url="http://127.0.0.1:11434/v1" data-node="runner" data-model="">Ollama (TUF01:11434)</button>'
       );
       html.push('</div>');
 
@@ -2037,6 +2040,10 @@
         if (!state.settingsDraft) return;
         state.settingsDraft.llmBaseUrl = btn.getAttribute('data-url') || 'http://127.0.0.1:1234/v1';
         state.settingsDraft.llmExecutionNode = btn.getAttribute('data-node') || 'runner';
+        var presetModel = btn.getAttribute('data-model');
+        if (presetModel !== null) {
+          state.settingsDraft.llmModel = presetModel;
+        }
         renderModal(true);
       } else if (action === 'settings-pick-model') {
         if (!state.settingsDraft) return;
