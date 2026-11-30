@@ -251,7 +251,9 @@ export class RealtimeHub {
       ? sessionId.slice('orca_session_id:'.length)
       : sessionId;
     const agent = this.findAgentInOverview(cleanId);
-    const fp = agent ? this.getOverviewFingerprint(agent) : '*';
+    const cachedTest = this.autoTestCache.get(cleanId);
+    const isBug = cachedTest?.result.status === 'bug_found';
+    const fp = agent ? `${this.getOverviewFingerprint(agent)}${isBug ? ':bug' : ''}` : '*';
     this.dismissed.sessions[cleanId] = fp;
     this.saveDismissedState();
     this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
@@ -278,11 +280,18 @@ export class RealtimeHub {
     return this.orcaOverview;
   }
 
-  private isSessionDismissed(agent: Pick<OrcaAgentSummary, 'orcaSessionId' | 'state' | 'updatedAt' | 'lastAssistantMessage'>): boolean {
+  private isSessionDismissed(
+    agent: Pick<OrcaAgentSummary, 'orcaSessionId' | 'state' | 'updatedAt' | 'lastAssistantMessage'>,
+    autoTest?: AutoTestResult | null,
+  ): boolean {
     if (agent.state === 'working') return false;
     const saved = this.dismissed.sessions[agent.orcaSessionId];
     if (!saved) return false;
-    return saved === '*' || saved === this.getOverviewFingerprint(agent);
+    const fp = this.getOverviewFingerprint(agent);
+    if (autoTest?.status === 'bug_found') {
+      return saved === '*' || saved === `${fp}:bug`;
+    }
+    return saved === '*' || saved === fp || saved === `${fp}:bug`;
   }
 
   private getOverviewFingerprint(agent: Pick<OrcaAgentSummary, 'updatedAt' | 'lastAssistantMessage'>): string {
@@ -298,18 +307,6 @@ export class RealtimeHub {
         const agents = wt.agents.map((agent) => {
           const fp = this.getOverviewFingerprint(agent);
 
-          if (this.isSessionDismissed(agent)) {
-            return {
-              ...agent,
-              needsAttention: false,
-              unread: false,
-              attentionReason: null,
-              humanAction: null,
-              extractedQuestion: null,
-              autoTest: null,
-            };
-          }
-
           const cachedTest = this.autoTestCache.get(agent.orcaSessionId);
           const matchesTest =
             cachedTest &&
@@ -318,6 +315,18 @@ export class RealtimeHub {
               cachedTest.result.status === 'judging' ||
               cachedTest.result.status === 'running');
           const autoTest = matchesTest && cachedTest && agent.state !== 'working' ? cachedTest.result : null;
+
+          if (this.isSessionDismissed(agent, autoTest)) {
+            return {
+              ...agent,
+              needsAttention: false,
+              unread: false,
+              attentionReason: null,
+              humanAction: null,
+              extractedQuestion: null,
+              autoTest,
+            };
+          }
 
           const cached = this.humanActionCache.get(agent.orcaSessionId);
           const matchesCache =
@@ -860,7 +869,6 @@ export class RealtimeHub {
             continue;
           }
           if (!agent.lastAssistantMessage || !agent.lastAssistantMessage.trim()) continue;
-          if (this.isSessionDismissed(agent)) continue;
           if (activeTaskSessions.has(agent.orcaSessionId)) continue;
 
           const fp = this.getOverviewFingerprint(agent);
