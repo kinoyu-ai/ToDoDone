@@ -20,6 +20,17 @@ export function runProcess(
   const started = Date.now();
   const timeoutMs = options.timeoutMs ?? 60_000;
 
+  const mergedEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (options.env) {
+    for (const [key, val] of Object.entries(options.env)) {
+      if (val === undefined) {
+        delete mergedEnv[key];
+      } else {
+        mergedEnv[key] = val;
+      }
+    }
+  }
+
   return new Promise((resolve) => {
     const child = execFile(
       command,
@@ -29,10 +40,7 @@ export function runProcess(
         timeout: timeoutMs,
         maxBuffer: 10 * 1024 * 1024,
         windowsHide: true,
-        env: {
-          ...process.env,
-          ...(options.env ?? {}),
-        },
+        env: mergedEnv,
       },
       (err, stdout, stderr) => {
         const durationMs = Date.now() - started;

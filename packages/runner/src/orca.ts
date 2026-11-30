@@ -20,6 +20,20 @@ import { runProcess } from './exec.js';
 
 const ORCA_BIN = process.env.ORCA_BIN || (process.platform === 'win32' ? 'orca.exe' : 'orca');
 
+// Strip inherited agent-session identity variables so standalone runner CLI calls
+// never spoof whichever Orca chat started the runner process.
+const CLEAN_ORCA_ENV_OVERRIDES: NodeJS.ProcessEnv = {
+  ORCA_AGENT_SESSION_ID: undefined,
+  ORCA_AGENT_SESSION_SPAWN_TOKEN: undefined,
+  ORCA_SESSION_ID: undefined,
+  ORCA_PANE_KEY: undefined,
+  ORCA_DISPATCH_ID: undefined,
+  ORCA_RUN_ID: undefined,
+  ORCA_TASK_ID: undefined,
+  ORCA_STRUCTURED_SESSION: undefined,
+  ORCA_CHAT_SCRATCH_DIR: undefined,
+};
+
 interface OrcaEnvelope<T = unknown> {
   ok?: boolean;
   result?: T;
@@ -31,7 +45,7 @@ async function runOrcaJson<T>(
   timeoutMs = 30_000,
 ): Promise<{ ok: boolean; result?: T; rawStdout: string; rawStderr: string; errorMessage?: string }> {
   const fullArgs = args.includes('--json') ? args : [...args, '--json'];
-  const res = await runProcess(ORCA_BIN, fullArgs, { timeoutMs });
+  const res = await runProcess(ORCA_BIN, fullArgs, { timeoutMs, env: CLEAN_ORCA_ENV_OVERRIDES });
   const combinedErr = (res.stderr || res.stdout).trim();
 
   if (!res.stdout.trim()) {
@@ -85,7 +99,10 @@ export async function checkOrcaReady(): Promise<boolean> {
 }
 
 export async function listInstalledOrcaAgents(): Promise<InstalledAgentInfo[]> {
-  const res = await runProcess(ORCA_BIN, ['agent', 'installed'], { timeoutMs: 10_000 });
+  const res = await runProcess(ORCA_BIN, ['agent', 'installed'], {
+    timeoutMs: 10_000,
+    env: CLEAN_ORCA_ENV_OVERRIDES,
+  });
   if (res.exitCode !== 0 || !res.stdout.trim()) {
     return [
       { id: 'antigravity', label: 'Antigravity', isDefault: true },

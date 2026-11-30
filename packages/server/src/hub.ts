@@ -751,7 +751,18 @@ export class RealtimeHub {
     }
 
     // Step 4: Bugs found — auto-report back to Orca (within loop safety cap)
-    const userTurnHash = hashMessageText(lastUser?.text ?? '');
+    // Anchor the cap to the latest human message (ignoring todoo's own auto-bug reports)
+    // so consecutive auto-reports cannot reset the counter and loop indefinitely.
+    const lastHumanUser = [...transcript.entries]
+      .reverse()
+      .find(
+        (e) =>
+          e.kind === 'message' &&
+          e.role === 'user' &&
+          Boolean(e.text?.trim()) &&
+          !e.text!.includes('todoo 自動テストからのバグ報告'),
+      );
+    const userTurnHash = hashMessageText(lastHumanUser?.text ?? '');
     const prevCounter = this.autoBugReportState.get(cleanId);
     const currentRound =
       prevCounter && prevCounter.lastUserHash === userTurnHash ? prevCounter.count : 0;
