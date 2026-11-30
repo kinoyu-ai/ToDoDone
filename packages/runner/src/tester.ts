@@ -225,6 +225,89 @@ async function runWebServerProbe(
   }
 }
 
+function findExecutable(names: string[], extraDirs: string[] = []): string | null {
+  const isWin = process.platform === 'win32';
+  const pathDirs = (process.env.PATH ?? '')
+    .split(path.delimiter)
+    .map((d) => d.trim())
+    .filter(Boolean);
+  const searchDirs = [...extraDirs, ...pathDirs];
+  const exts = isWin ? ['', '.exe', '.cmd', '.bat'] : [''];
+
+  for (const dir of searchDirs) {
+    if (!dir) continue;
+    for (const name of names) {
+      const hasExt = Boolean(path.extname(name));
+      const candidates = hasExt ? [name] : exts.map((ext) => `${name}${ext}`);
+      for (const candidate of candidates) {
+        const full = path.join(dir, candidate);
+        try {
+          if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+            return full;
+          }
+        } catch {
+          // ignore unreadable entries
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function findNpmBinary(): string | null {
+  const extraDirs =
+    process.platform === 'win32'
+      ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs')]
+      : ['/usr/local/bin', '/usr/bin'];
+  return findExecutable(['npm'], extraDirs);
+}
+
+function findGoBinary(): string | null {
+  const extraDirs =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Go', 'bin'),
+          path.join(os.homedir(), 'go', 'bin'),
+        ]
+      : ['/usr/local/go/bin', path.join(os.homedir(), 'go', 'bin'), '/usr/bin'];
+  return findExecutable(['go'], extraDirs);
+}
+
+function buildPathPrependEnv(prependDir: string): NodeJS.ProcessEnv {
+  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
+  const current = process.env[pathKey] ?? '';
+  return {
+    [pathKey]: current ? `${prependDir}${path.delimiter}${current}` : prependDir,
+  };
+}
+
+function findCargoToolchain(projectDir: string): { cargoBin: string; env: NodeJS.ProcessEnv } | null {
+  const localCargoHome = path.join(projectDir, '.tools', 'cargo');
+  const localRustupHome = path.join(projectDir, '.tools', 'rustup');
+  const localCargoBinDir = path.join(localCargoHome, 'bin');
+  const localCargo = findExecutable(['cargo'], [localCargoBinDir]);
+  if (localCargo) {
+    const env: NodeJS.ProcessEnv = {
+      ...buildPathPrependEnv(localCargoBinDir),
+      CARGO_HOME: localCargoHome,
+    };
+    if (fs.existsSync(localRustupHome)) {
+      env.RUSTUP_HOME = localRustupHome;
+    }
+    return { cargoBin: localCargo, env };
+  }
+
+  const userCargoHome = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
+  const extraDirs = [path.join(userCargoHome, 'bin')];
+  const systemCargo = findExecutable(['cargo'], extraDirs);
+  if (!systemCargo) return null;
+  const binDir = path.dirname(systemCargo);
+  return {
+    cargoBin: systemCargo,
+    env: buildPathPrependEnv(binDir),
+  };
+}
+
 function findVenvPytestCommand(projectDir: string): string | null {
   const candidates = [
     path.join(projectDir, '.venv', 'Scripts', 'pytest.exe'),
@@ -236,6 +319,26 @@ function findVenvPytestCommand(projectDir: string): string | null {
     if (fs.existsSync(c)) {
       return `"${c}" -q`;
     }
+  }
+  return null;
+}
+
+function findPythonTestCommand(projectDir: string): { label: string; command: string; checkLabel: string } | null {
+  const venvPytest = findVenvPytestCommand(projectDir);
+  if (venvPytest) {
+    return { label: 'pytest', command: venvPytest, checkLabel: 'pytest (.venv)' };
+  }
+  const pytestBin = findExecutable(['pytest']);
+  if (pytestBin) {
+    return { label: 'pytest', command: `"${pytestBin}" -q`, checkLabel: 'pytest' };
+  }
+  const pyBin = findExecutable(process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python']);
+  if (pyBin) {
+    return {
+      label: 'unittest',
+      command: `"${pyBin}" -m unittest discover -v`,
+      checkLabel: 'python unittest',
+    };
   }
   return null;
 }
@@ -277,9 +380,11 @@ export function inspectProjectTestability(projectDir: string): ProjectTestabilit
   if (checks.length === 0) {
     if (pkg) {
       detectedKind = detectedKind === 'unknown' ? 'node' : detectedKind;
-      if (pkg.scripts?.build) checks.push('npm run build');
-      if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
-        checks.push('npm test');
+      if (findNpmBinary()) {
+        if (pkg.scripts?.build) checks.push('npm run build');
+        if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
+          checks.push('npm test');
+        }
       }
     } else if (
       fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
@@ -292,14 +397,15 @@ export function inspectProjectTestability(projectDir: string): ProjectTestabilit
         (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
       );
       if (hasPyTests) {
-        checks.push(findVenvPytestCommand(projectDir) ? 'pytest (.venv)' : 'pytest / unittest');
+        const pyRunner = findPythonTestCommand(projectDir);
+        if (pyRunner) checks.push(pyRunner.checkLabel);
       }
     } else if (fs.existsSync(path.join(projectDir, 'go.mod'))) {
       detectedKind = detectedKind === 'unknown' ? 'go' : detectedKind;
-      checks.push('go test ./...');
+      if (findGoBinary()) checks.push('go test ./...');
     } else if (fs.existsSync(path.join(projectDir, 'Cargo.toml'))) {
       detectedKind = detectedKind === 'unknown' ? 'rust' : detectedKind;
-      checks.push('cargo test');
+      if (findCargoToolchain(projectDir)) checks.push('cargo test');
     }
   }
 
@@ -334,9 +440,9 @@ export async function runAutomatedVerification(params: {
   const pkg = readPackageJson(projectDir);
   const commands: TestCommandResult[] = [];
 
-  const execAndRecord = async (label: string, command: string) => {
+  const execAndRecord = async (label: string, command: string, env?: NodeJS.ProcessEnv) => {
     onLog?.(`検証コマンド実行中 [${label}]: ${command}`);
-    const res = await runShellCommand(command, { cwd: projectDir, timeoutMs });
+    const res = await runShellCommand(command, { cwd: projectDir, timeoutMs, env });
     const passed = !res.timedOut && res.exitCode === 0;
     commands.push({
       label,
@@ -359,7 +465,7 @@ export async function runAutomatedVerification(params: {
     const hasDeps =
       Object.keys(pkg.dependencies ?? {}).length > 0 ||
       Object.keys(pkg.devDependencies ?? {}).length > 0;
-    if (hasDeps) {
+    if (hasDeps && findNpmBinary()) {
       await execAndRecord('npm install', 'npm install --no-audit --no-fund');
     }
   }
@@ -374,11 +480,13 @@ export async function runAutomatedVerification(params: {
     }
   } else if (pkg) {
     detectedKind = detectedKind === 'unknown' ? 'node' : detectedKind;
-    if (pkg.scripts?.build) {
-      await execAndRecord('build', 'npm run build');
-    }
-    if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
-      await execAndRecord('test', 'npm test');
+    if (findNpmBinary()) {
+      if (pkg.scripts?.build) {
+        await execAndRecord('build', 'npm run build');
+      }
+      if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
+        await execAndRecord('test', 'npm test');
+      }
     }
   } else if (
     fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
@@ -391,20 +499,23 @@ export async function runAutomatedVerification(params: {
       (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
     );
     if (hasPyTests) {
-      const venvPytest = findVenvPytestCommand(projectDir);
-      const pytestCmd = venvPytest ?? 'pytest -q';
-      const pytestOk = await execAndRecord('pytest', pytestCmd);
-      if (!pytestOk && !venvPytest && commands[commands.length - 1]?.stderr.toLowerCase().includes('not recognized')) {
-        commands.pop();
-        await execAndRecord('unittest', 'python -m unittest discover -v');
+      const pyRunner = findPythonTestCommand(projectDir);
+      if (pyRunner) {
+        await execAndRecord(pyRunner.label, pyRunner.command);
       }
     }
   } else if (fs.existsSync(path.join(projectDir, 'go.mod'))) {
     detectedKind = detectedKind === 'unknown' ? 'go' : detectedKind;
-    await execAndRecord('go test', 'go test ./...');
+    const goBin = findGoBinary();
+    if (goBin) {
+      await execAndRecord('go test', `"${goBin}" test ./...`);
+    }
   } else if (fs.existsSync(path.join(projectDir, 'Cargo.toml'))) {
     detectedKind = detectedKind === 'unknown' ? 'rust' : detectedKind;
-    await execAndRecord('cargo test', 'cargo test');
+    const cargo = findCargoToolchain(projectDir);
+    if (cargo) {
+      await execAndRecord('cargo test', `"${cargo.cargoBin}" test`, cargo.env);
+    }
   }
 
   // 3. Runtime / UI / CLI smoke probe
