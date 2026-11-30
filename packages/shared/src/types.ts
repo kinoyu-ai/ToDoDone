@@ -275,6 +275,56 @@ export interface HumanActionPlan {
   analyzedAt: string;
 }
 
+export type AutoTestStatus =
+  | 'idle'
+  | 'judging'
+  | 'skipped'
+  | 'running'
+  | 'passed'
+  | 'bug_found'
+  | 'error';
+
+export interface AutoTestBugItem {
+  title: string;
+  detail: string;
+}
+
+export interface AutoTestJudgment {
+  canAutoTest: boolean;
+  reason: string;
+  focusCheck: string;
+}
+
+export interface AutoTestEvaluation {
+  passed: boolean;
+  summary: string;
+  bugs: AutoTestBugItem[];
+  reportForOrca: string;
+}
+
+export interface AutoTestResult {
+  status: AutoTestStatus;
+  canAutoTest: boolean;
+  judgmentReason: string;
+  summary: string;
+  bugs: AutoTestBugItem[];
+  reportForOrca?: string | null;
+  reportedToOrca: boolean;
+  reportRound: number;
+  commandSummary: string[];
+  model?: string;
+  messageHash: string;
+  updatedAt: string;
+}
+
+export interface ProjectTestabilityInfo {
+  exists: boolean;
+  detectedKind: string;
+  hasRunnableTests: boolean;
+  availableChecks: string[];
+  sampleFiles: string[];
+}
+
 export interface OrcaAgentSummary {
   orcaSessionId: string;
   kind: 'chat' | 'terminal';
@@ -293,6 +343,7 @@ export interface OrcaAgentSummary {
   attentionReason: string | null;
   extractedQuestion?: ExtractedQuestion | null;
   humanAction?: HumanActionPlan | null;
+  autoTest?: AutoTestResult | null;
   unread: boolean;
   updatedAt: number;
 }
@@ -368,6 +419,7 @@ export interface OrcaSessionTranscript {
   canReply: boolean;
   extractedQuestion?: ExtractedQuestion | null;
   humanAction?: HumanActionPlan | null;
+  autoTest?: AutoTestResult | null;
   entries: OrcaTranscriptEntry[];
   limited: boolean;
   updatedAt: number | null;
@@ -406,6 +458,10 @@ export type RunnerRpcMethod =
   | 'llm_test'
   | 'llm_generate_spec'
   | 'llm_analyze_human_action'
+  | 'llm_judge_auto_test'
+  | 'llm_evaluate_auto_test'
+  | 'project_inspect_testability'
+  | 'project_run_verification'
   | 'orca_refresh'
   | 'orca_overview'
   | 'orca_read_session'

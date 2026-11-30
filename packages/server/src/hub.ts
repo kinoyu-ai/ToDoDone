@@ -6,10 +6,15 @@ import {
   EMPTY_ORCA_OVERVIEW,
   hashMessageText,
   type AppSettings,
+  type AutoTestEvaluation,
+  type AutoTestJudgment,
+  type AutoTestResult,
   type HumanActionPlan,
   type OrcaAgentSummary,
   type OrcaOverview,
+  type OrcaSendMessageResult,
   type OrcaSessionTranscript,
+  type ProjectTestabilityInfo,
   type RunTaskMode,
   type RunnerRpcMethod,
   type RunnerStatus,
@@ -18,10 +23,15 @@ import {
   type Task,
   type TaskEvent,
   type TaskIteration,
+  type TestReport,
   type UiWsMessage,
 } from '@tododone/shared';
 import type { AppDatabase } from './db.js';
-import { analyzeHumanActionViaServer } from './llm.js';
+import {
+  analyzeHumanActionViaServer,
+  evaluateAutoTestViaServer,
+  judgeAutoTestViaServer,
+} from './llm.js';
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -47,12 +57,19 @@ interface CachedHumanAction {
   plan: HumanActionPlan;
 }
 
+interface CachedAutoTest {
+  overviewFingerprint: string;
+  fullHash: string;
+  result: AutoTestResult;
+}
+
 interface DismissedQuestionsState {
   sessions: Record<string, string>;
   inbox: Record<string, boolean>;
 }
 
 const DISMISSED_KV_KEY = 'dismissed_questions_v1';
+const MAX_AUTO_BUG_REPORTS_PER_TURN = 2;
 
 export class RealtimeHub {
   private uiClients = new Set<WebSocket>();
@@ -66,8 +83,14 @@ export class RealtimeHub {
   private watchTimer: ReturnType<typeof setInterval>;
   private humanActionCache = new Map<string, CachedHumanAction>();
   private humanActionRetryAfter = new Map<string, number>();
+  private autoTestCache = new Map<string, CachedAutoTest>();
+  private autoTestRetryAfter = new Map<string, number>();
+  private autoBugReportState = new Map<string, { lastUserHash: string; count: number }>();
+  private baselineSessionFingerprints = new Map<string, string>();
+  private baselineCaptured = false;
   private globalLlmBackoffUntil = 0;
   private analysisBusy = false;
+  private autoTestBusy = false;
   private closed = false;
   private dismissed: DismissedQuestionsState = { sessions: {}, inbox: {} };
 
@@ -237,6 +260,7 @@ export class RealtimeHub {
     const cleanId = sessionId.startsWith('orca_session_id:')
       ? sessionId.slice('orca_session_id:'.length)
       : sessionId;
+    this.baselineSessionFingerprints.delete(cleanId);
     if (this.dismissed.sessions[cleanId]) {
       delete this.dismissed.sessions[cleanId];
       this.saveDismissedState();
@@ -279,8 +303,18 @@ export class RealtimeHub {
               attentionReason: null,
               humanAction: null,
               extractedQuestion: null,
+              autoTest: null,
             };
           }
+
+          const cachedTest = this.autoTestCache.get(agent.orcaSessionId);
+          const matchesTest =
+            cachedTest &&
+            (cachedTest.overviewFingerprint === fp ||
+              cachedTest.fullHash === hashMessageText(agent.lastAssistantMessage) ||
+              cachedTest.result.status === 'judging' ||
+              cachedTest.result.status === 'running');
+          const autoTest = matchesTest && cachedTest && agent.state !== 'working' ? cachedTest.result : null;
 
           const cached = this.humanActionCache.get(agent.orcaSessionId);
           const matchesCache =
@@ -290,22 +324,38 @@ export class RealtimeHub {
 
           if (matchesCache && cached && agent.state !== 'working') {
             const plan = cached.plan;
+            const hasUnreportedBug = autoTest?.status === 'bug_found';
             const needsAttention =
-              plan.needsHumanAction || agent.state === 'blocked' || agent.state === 'waiting';
+              plan.needsHumanAction ||
+              hasUnreportedBug ||
+              agent.state === 'blocked' ||
+              agent.state === 'waiting';
             if (needsAttention) projAttention += 1;
             return {
               ...agent,
               needsAttention,
-              attentionReason: plan.needsHumanAction ? plan.headline : agent.attentionReason,
+              attentionReason: hasUnreportedBug
+                ? autoTest.reportedToOrca
+                  ? `自動テストでバグ検出 → Orcaへ報告済`
+                  : `自動テストでバグ検出（要確認）`
+                : plan.needsHumanAction
+                  ? plan.headline
+                  : agent.attentionReason,
               humanAction: plan,
+              autoTest,
               extractedQuestion: plan.needsHumanAction
                 ? { summary: plan.summary, options: plan.options }
                 : agent.extractedQuestion,
             };
           }
 
-          if (agent.needsAttention) projAttention += 1;
-          return agent;
+          const needsAttention = agent.needsAttention || autoTest?.status === 'bug_found';
+          if (needsAttention) projAttention += 1;
+          return {
+            ...agent,
+            needsAttention,
+            autoTest,
+          };
         });
         return { ...wt, agents };
       });
@@ -322,22 +372,50 @@ export class RealtimeHub {
   }
 
   setOrcaOverview(overview: OrcaOverview): void {
+    // Capture initial idle replies once on startup so historical chats don't auto-run tests on boot.
+    // Any session currently `working` or any NEW reply after startup will trigger the auto-test flow.
+    if (!this.baselineCaptured && overview.projects.length > 0) {
+      this.baselineCaptured = true;
+      for (const proj of overview.projects) {
+        for (const wt of proj.worktrees) {
+          for (const agent of wt.agents) {
+            if (agent.state !== 'working' && agent.lastAssistantMessage?.trim()) {
+              this.baselineSessionFingerprints.set(
+                agent.orcaSessionId,
+                this.getOverviewFingerprint(agent),
+              );
+            }
+          }
+        }
+      }
+    }
+
     const decorated = this.decorateOverviewWithHumanActions(overview);
     this.orcaOverview = decorated;
     this.broadcastUi({ type: 'orca_overview', overview: decorated });
     void this.scheduleHumanActionAnalysis();
+    void this.scheduleAutoTestForNewReplies();
   }
 
   enrichTranscriptWithHumanAction(transcript: OrcaSessionTranscript): OrcaSessionTranscript {
     const cached = this.humanActionCache.get(transcript.orcaSessionId);
+    const cachedTest = this.autoTestCache.get(transcript.orcaSessionId);
     const lastAssistant = [...transcript.entries]
       .reverse()
       .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text);
     const fullHash = hashMessageText(lastAssistant?.text);
+    const autoTest =
+      cachedTest &&
+      (cachedTest.fullHash === fullHash ||
+        cachedTest.result.status === 'judging' ||
+        cachedTest.result.status === 'running')
+        ? cachedTest.result
+        : null;
     if (cached && cached.fullHash === fullHash) {
       return {
         ...transcript,
         humanAction: cached.plan,
+        autoTest,
         extractedQuestion: cached.plan.needsHumanAction
           ? { summary: cached.plan.summary, options: cached.plan.options }
           : transcript.extractedQuestion,
@@ -346,7 +424,7 @@ export class RealtimeHub {
     if (transcript.state !== 'working' && lastAssistant?.text) {
       void this.scheduleHumanActionAnalysis(transcript.orcaSessionId);
     }
-    return transcript;
+    return { ...transcript, autoTest };
   }
 
   async analyzeSessionHumanAction(sessionId: string, force = false): Promise<HumanActionPlan | null> {
@@ -416,15 +494,403 @@ export class RealtimeHub {
     return result.plan;
   }
 
-  private findAgentInOverview(sessionId: string): OrcaAgentSummary | null {
+  private findAgentLocationInOverview(sessionId: string): {
+    project: OrcaOverview['projects'][number];
+    worktree: OrcaOverview['projects'][number]['worktrees'][number];
+    agent: OrcaAgentSummary;
+  } | null {
     for (const proj of this.orcaOverview.projects) {
       for (const wt of proj.worktrees) {
         for (const agent of wt.agents) {
-          if (agent.orcaSessionId === sessionId) return agent;
+          if (agent.orcaSessionId === sessionId) {
+            return { project: proj, worktree: wt, agent };
+          }
         }
       }
     }
     return null;
+  }
+
+  private findAgentInOverview(sessionId: string): OrcaAgentSummary | null {
+    return this.findAgentLocationInOverview(sessionId)?.agent ?? null;
+  }
+
+  private setSessionAutoTestState(
+    sessionId: string,
+    overviewFingerprint: string,
+    fullHash: string,
+    result: AutoTestResult,
+  ): void {
+    this.autoTestCache.set(sessionId, { overviewFingerprint, fullHash, result });
+    this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
+    this.broadcastUi({ type: 'orca_overview', overview: this.orcaOverview });
+  }
+
+  /**
+   * Judge whether automated tests can run on an Orca session's latest reply,
+   * execute verification on TUF01 Runner if testable, evaluate results via local LLM,
+   * and automatically report discovered bugs back to Orca.
+   */
+  async runAutoTestFlowForSession(
+    sessionId: string,
+    opts: { force?: boolean; allowAutoReport?: boolean } = {},
+  ): Promise<AutoTestResult> {
+    const cleanId = sessionId.startsWith('orca_session_id:')
+      ? sessionId.slice('orca_session_id:'.length)
+      : sessionId;
+    const force = Boolean(opts.force);
+    const allowAutoReport = opts.allowAutoReport !== false;
+
+    if (force) {
+      this.autoTestCache.delete(cleanId);
+      this.autoTestRetryAfter.delete(cleanId);
+      this.globalLlmBackoffUntil = 0;
+    }
+
+    const loc = this.findAgentLocationInOverview(cleanId);
+    const transcript = await this.callRunnerRpc<OrcaSessionTranscript>(
+      'orca_read_session',
+      { sessionId: cleanId, limit: 12 },
+      25_000,
+    );
+    const lastAssistant = [...transcript.entries]
+      .reverse()
+      .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text?.trim());
+    const lastUser = [...transcript.entries]
+      .reverse()
+      .find((e) => e.kind === 'message' && e.role === 'user' && e.text?.trim());
+
+    const fullAssistantText = lastAssistant?.text?.trim() ?? loc?.agent.lastAssistantMessage?.trim() ?? '';
+    const fullHash = hashMessageText(fullAssistantText);
+    const overviewFingerprint = loc ? this.getOverviewFingerprint(loc.agent) : fullHash;
+
+    const existingCached = this.autoTestCache.get(cleanId);
+    if (
+      !force &&
+      existingCached &&
+      existingCached.fullHash === fullHash &&
+      existingCached.result.status !== 'judging' &&
+      existingCached.result.status !== 'running'
+    ) {
+      existingCached.overviewFingerprint = overviewFingerprint;
+      return existingCached.result;
+    }
+
+    const projectName = transcript.repo || loc?.project.name || 'プロジェクト';
+    const projectDir = loc?.worktree.path || loc?.project.path || '';
+    const worktreeId = transcript.worktreeId || loc?.worktree.worktreeId || null;
+
+    if (!fullAssistantText || !projectDir) {
+      const skipped: AutoTestResult = {
+        status: 'skipped',
+        canAutoTest: false,
+        judgmentReason: '対象プロジェクトまたは返答本文が見つからないため自動テストをスキップしました。',
+        summary: '自動テスト対象外です。',
+        bugs: [],
+        reportedToOrca: false,
+        reportRound: 0,
+        commandSummary: [],
+        messageHash: fullHash,
+        updatedAt: new Date().toISOString(),
+      };
+      this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, skipped);
+      return skipped;
+    }
+
+    // Step 1: Judging
+    this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, {
+      status: 'judging',
+      canAutoTest: false,
+      judgmentReason: 'ローカルLLMが自動テスト可能か判断しています...',
+      summary: '自動テストの実行可否を判断中...',
+      bugs: [],
+      reportedToOrca: false,
+      reportRound: 0,
+      commandSummary: [],
+      messageHash: fullHash,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const testability = await this.callRunnerRpc<ProjectTestabilityInfo>(
+      'project_inspect_testability',
+      { projectDir },
+      15_000,
+    );
+
+    if (!testability.exists || !testability.hasRunnableTests) {
+      const skipped: AutoTestResult = {
+        status: 'skipped',
+        canAutoTest: false,
+        judgmentReason: '自動実行できるテスト・ビルド・Web確認構成がないためスキップしました。',
+        summary: '自動テスト対象外のプロジェクトです。',
+        bugs: [],
+        reportedToOrca: false,
+        reportRound: 0,
+        commandSummary: [],
+        messageHash: fullHash,
+        updatedAt: new Date().toISOString(),
+      };
+      this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, skipped);
+      return skipped;
+    }
+
+    const settings = this.db.getSettings();
+    const humanAction = this.humanActionCache.get(cleanId)?.plan ?? loc?.agent.humanAction ?? null;
+    const judgeInput = {
+      projectName,
+      sessionTitle: transcript.title || loc?.agent.title || null,
+      assistantMessage: fullAssistantText,
+      recentUserMessage: lastUser?.text ?? null,
+      testability,
+      humanAction,
+    };
+
+    let judgeResult: { judgment: AutoTestJudgment; model: string };
+    if (settings.llmExecutionNode === 'server') {
+      judgeResult = await judgeAutoTestViaServer(settings, judgeInput);
+    } else {
+      judgeResult = await this.callRunnerRpc<{ judgment: AutoTestJudgment; model: string }>(
+        'llm_judge_auto_test',
+        { settings, ...judgeInput },
+        125_000,
+      );
+    }
+
+    if (!judgeResult.judgment.canAutoTest) {
+      const skipped: AutoTestResult = {
+        status: 'skipped',
+        canAutoTest: false,
+        judgmentReason: judgeResult.judgment.reason,
+        summary: judgeResult.judgment.reason,
+        bugs: [],
+        reportedToOrca: false,
+        reportRound: 0,
+        commandSummary: [],
+        model: judgeResult.model,
+        messageHash: fullHash,
+        updatedAt: new Date().toISOString(),
+      };
+      this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, skipped);
+      return skipped;
+    }
+
+    // Step 2: Execute automated verification on TUF01 Runner
+    this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, {
+      status: 'running',
+      canAutoTest: true,
+      judgmentReason: judgeResult.judgment.reason,
+      summary: `自動テストを実行中... (${testability.availableChecks.join(', ')})`,
+      bugs: [],
+      reportedToOrca: false,
+      reportRound: 0,
+      commandSummary: testability.availableChecks,
+      model: judgeResult.model,
+      messageHash: fullHash,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const testReport = await this.callRunnerRpc<TestReport>(
+      'project_run_verification',
+      {
+        projectDir,
+        timeoutSeconds: settings.testTimeoutSeconds,
+        worktreeId,
+      },
+      Math.max(60, settings.testTimeoutSeconds + 45) * 1000,
+    );
+
+    const commandSummary = testReport.commands.map(
+      (c) => `${c.label}: ${c.passed ? 'PASS' : 'FAIL'}`,
+    );
+    if (testReport.runtimeProbe.kind !== 'none') {
+      commandSummary.push(
+        `probe(${testReport.runtimeProbe.kind}): ${
+          testReport.runtimeProbe.httpStatus ? `HTTP ${testReport.runtimeProbe.httpStatus}` : 'checked'
+        }`,
+      );
+    }
+
+    // Step 3: Evaluate test output via Local LLM to extract bugs & report
+    const evalInput = {
+      projectName,
+      sessionTitle: transcript.title || loc?.agent.title || null,
+      recentUserMessage: lastUser?.text ?? null,
+      assistantMessage: fullAssistantText,
+      focusCheck: judgeResult.judgment.focusCheck,
+      testReport,
+    };
+
+    let evalResult: { evaluation: AutoTestEvaluation; model: string };
+    if (settings.llmExecutionNode === 'server') {
+      evalResult = await evaluateAutoTestViaServer(settings, evalInput);
+    } else {
+      evalResult = await this.callRunnerRpc<{ evaluation: AutoTestEvaluation; model: string }>(
+        'llm_evaluate_auto_test',
+        { settings, ...evalInput },
+        155_000,
+      );
+    }
+
+    if (evalResult.evaluation.passed) {
+      const passedResult: AutoTestResult = {
+        status: 'passed',
+        canAutoTest: true,
+        judgmentReason: judgeResult.judgment.reason,
+        summary: evalResult.evaluation.summary,
+        bugs: [],
+        reportForOrca: null,
+        reportedToOrca: false,
+        reportRound: 0,
+        commandSummary,
+        model: evalResult.model,
+        messageHash: fullHash,
+        updatedAt: new Date().toISOString(),
+      };
+      this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, passedResult);
+      return passedResult;
+    }
+
+    // Step 4: Bugs found — auto-report back to Orca (within loop safety cap)
+    const userTurnHash = hashMessageText(lastUser?.text ?? '');
+    const prevCounter = this.autoBugReportState.get(cleanId);
+    const currentRound =
+      prevCounter && prevCounter.lastUserHash === userTurnHash ? prevCounter.count : 0;
+
+    let reportedToOrca = false;
+    let nextRound = currentRound;
+    const replyTarget = transcript.replyTarget || loc?.agent.replyTarget || null;
+    const canReply = Boolean(replyTarget && (transcript.canReply || loc?.agent.canReply));
+
+    if (
+      allowAutoReport &&
+      canReply &&
+      replyTarget &&
+      evalResult.evaluation.reportForOrca &&
+      (force || currentRound < MAX_AUTO_BUG_REPORTS_PER_TURN)
+    ) {
+      const sendRes = await this.callRunnerRpc<OrcaSendMessageResult>(
+        'orca_send_message',
+        {
+          target: replyTarget,
+          body: evalResult.evaluation.reportForOrca,
+          subject: `todoo 自動テストからのバグ報告 (${projectName})`,
+          type: 'dispatch',
+        },
+        30_000,
+      ).catch(() => ({ ok: false, warnings: [], detail: '送信エラー' }));
+
+      if (sendRes.ok) {
+        reportedToOrca = true;
+        nextRound = currentRound + 1;
+        this.autoBugReportState.set(cleanId, { lastUserHash: userTurnHash, count: nextRound });
+        this.clearDismissedOrcaSession(cleanId);
+      }
+    }
+
+    const bugResult: AutoTestResult = {
+      status: 'bug_found',
+      canAutoTest: true,
+      judgmentReason: judgeResult.judgment.reason,
+      summary: evalResult.evaluation.summary,
+      bugs: evalResult.evaluation.bugs,
+      reportForOrca: evalResult.evaluation.reportForOrca,
+      reportedToOrca,
+      reportRound: nextRound,
+      commandSummary,
+      model: evalResult.model,
+      messageHash: fullHash,
+      updatedAt: new Date().toISOString(),
+    };
+    this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, bugResult);
+    return bugResult;
+  }
+
+  private async scheduleAutoTestForNewReplies(): Promise<void> {
+    if (this.closed || this.autoTestBusy || !this.isRunnerConnected()) return;
+    if (this.runnerStatus.activeTaskId) return;
+    const now = Date.now();
+    if (now < this.globalLlmBackoffUntil) return;
+
+    // Skip sessions actively owned by a running todoo pipeline task (pipeline runs its own test loop)
+    const activeTaskSessions = new Set(
+      this.db
+        .listTasks()
+        .filter((t) => ACTIVE_TASK_STATUSES.has(t.status) && t.orcaSessionId)
+        .map((t) => t.orcaSessionId!),
+    );
+
+    const candidates: Array<{ agent: OrcaAgentSummary; fingerprint: string }> = [];
+    for (const proj of this.orcaOverview.projects) {
+      if (proj.name === '~') continue;
+      for (const wt of proj.worktrees) {
+        for (const agent of wt.agents) {
+          if (agent.state === 'working') {
+            // Session became active -> clear baseline so its upcoming reply will trigger auto-test!
+            this.baselineSessionFingerprints.delete(agent.orcaSessionId);
+            continue;
+          }
+          if (!agent.lastAssistantMessage || !agent.lastAssistantMessage.trim()) continue;
+          if (this.isSessionDismissed(agent)) continue;
+          if (activeTaskSessions.has(agent.orcaSessionId)) continue;
+
+          const fp = this.getOverviewFingerprint(agent);
+          // Do not auto-test historical replies that were already idle before server boot
+          if (this.baselineSessionFingerprints.get(agent.orcaSessionId) === fp) continue;
+
+          const cached = this.autoTestCache.get(agent.orcaSessionId);
+          if (cached && cached.overviewFingerprint === fp) continue;
+
+          const retryAt = this.autoTestRetryAfter.get(agent.orcaSessionId) ?? 0;
+          if (now < retryAt) continue;
+
+          candidates.push({ agent, fingerprint: fp });
+        }
+      }
+    }
+
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => (b.agent.updatedAt || 0) - (a.agent.updatedAt || 0));
+
+    this.autoTestBusy = true;
+    try {
+      const target = candidates[0];
+      try {
+        await this.runAutoTestFlowForSession(target.agent.orcaSessionId, {
+          force: false,
+          allowAutoReport: true,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[hub] Auto-test flow failed for ${target.agent.orcaSessionId}: ${msg}`);
+        this.autoTestRetryAfter.set(target.agent.orcaSessionId, Date.now() + 90_000);
+        if (/モデルが見つかりません|fetch failed|ECONNREFUSED|タイムアウト|接続できません|HTTP 401|HTTP 403|API token/i.test(msg)) {
+          this.globalLlmBackoffUntil = Date.now() + 60_000;
+        }
+        this.setSessionAutoTestState(
+          target.agent.orcaSessionId,
+          target.fingerprint,
+          hashMessageText(target.agent.lastAssistantMessage),
+          {
+            status: 'error',
+            canAutoTest: false,
+            judgmentReason: `自動テスト処理エラー: ${msg.slice(0, 140)}`,
+            summary: `自動テストを実行できませんでした (${msg.slice(0, 120)})`,
+            bugs: [],
+            reportedToOrca: false,
+            reportRound: 0,
+            commandSummary: [],
+            messageHash: hashMessageText(target.agent.lastAssistantMessage),
+            updatedAt: new Date().toISOString(),
+          },
+        );
+      }
+    } finally {
+      this.autoTestBusy = false;
+    }
+
+    if (!this.closed && candidates.length > 1 && Date.now() >= this.globalLlmBackoffUntil) {
+      setTimeout(() => void this.scheduleAutoTestForNewReplies(), 800);
+    }
   }
 
   private async scheduleHumanActionAnalysis(prioritySessionId?: string): Promise<void> {

@@ -1,15 +1,25 @@
 import fs from 'node:fs';
 import {
+  buildAutoTestBugReportSystemPrompt,
+  buildAutoTestBugReportUserPrompt,
+  buildAutoTestJudgmentSystemPrompt,
+  buildAutoTestJudgmentUserPrompt,
   buildHumanActionAnalysisSystemPrompt,
   buildHumanActionAnalysisUserPrompt,
   buildSpecSystemPrompt,
   buildSpecUserPrompt,
   extractJsonObject,
   hashMessageText,
+  normalizeAutoTestEvaluation,
+  normalizeAutoTestJudgment,
   normalizeHumanActionPlan,
   normalizeSpecDocument,
   renderSpecMarkdown,
   type AppSettings,
+  type AutoTestBugEvalInput,
+  type AutoTestEvaluation,
+  type AutoTestJudgment,
+  type AutoTestJudgmentInput,
   type HumanActionAnalysisInput,
   type HumanActionPlan,
   type LlmModelInfo,
@@ -206,4 +216,38 @@ export async function analyzeHumanActionViaServer(
   const parsed = extractJsonObject<Partial<HumanActionPlan> & Record<string, unknown>>(content);
   const plan = normalizeHumanActionPlan(parsed, hash, input.assistantMessage, model, 'llm');
   return { plan, model };
+}
+
+export async function judgeAutoTestViaServer(
+  settings: AppSettings,
+  input: AutoTestJudgmentInput,
+): Promise<{ judgment: AutoTestJudgment; model: string }> {
+  const { model, content } = await callLlmChat(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.2) },
+    [
+      { role: 'system', content: buildAutoTestJudgmentSystemPrompt() },
+      { role: 'user', content: buildAutoTestJudgmentUserPrompt(input) },
+    ],
+    180_000,
+  );
+  const parsed = extractJsonObject<Partial<AutoTestJudgment> & Record<string, unknown>>(content);
+  const judgment = normalizeAutoTestJudgment(parsed, input.testability);
+  return { judgment, model };
+}
+
+export async function evaluateAutoTestViaServer(
+  settings: AppSettings,
+  input: AutoTestBugEvalInput,
+): Promise<{ evaluation: AutoTestEvaluation; model: string }> {
+  const { model, content } = await callLlmChat(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.2) },
+    [
+      { role: 'system', content: buildAutoTestBugReportSystemPrompt() },
+      { role: 'user', content: buildAutoTestBugReportUserPrompt(input) },
+    ],
+    180_000,
+  );
+  const parsed = extractJsonObject<Partial<AutoTestEvaluation> & Record<string, unknown>>(content);
+  const evaluation = normalizeAutoTestEvaluation(parsed, input.testReport);
+  return { evaluation, model };
 }

@@ -512,7 +512,7 @@ export function createAppServer(options: ServerOptions = {}) {
         return;
       }
 
-      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss))?$/);
+      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss|autotest))?$/);
       if (orcaSessionMatch) {
         const sessionId = decodeURIComponent(orcaSessionMatch[1]);
         const action = orcaSessionMatch[2];
@@ -532,6 +532,16 @@ export function createAppServer(options: ServerOptions = {}) {
         if (action === 'analyze' && method === 'POST') {
           const plan = await hub.analyzeSessionHumanAction(sessionId, true);
           sendJson(res, 200, { humanAction: plan });
+          return;
+        }
+
+        if (action === 'autotest' && method === 'POST') {
+          const body = await readJsonBody<{ allowAutoReport?: boolean }>(req);
+          const autoTest = await hub.runAutoTestFlowForSession(sessionId, {
+            force: true,
+            allowAutoReport: body.allowAutoReport !== false,
+          });
+          sendJson(res, 200, { autoTest, overview: hub.getOrcaOverview() });
           return;
         }
 

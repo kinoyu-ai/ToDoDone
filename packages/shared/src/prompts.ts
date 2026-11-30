@@ -1,4 +1,7 @@
 import type {
+  AutoTestBugItem,
+  AutoTestEvaluation,
+  AutoTestJudgment,
   CriterionEvaluation,
   ExtractedQuestion,
   ExtractedQuestionOption,
@@ -6,6 +9,7 @@ import type {
   HumanActionPlan,
   HumanActionStep,
   OrcaOverview,
+  ProjectTestabilityInfo,
   SpecDocument,
   SpecFeedback,
   TestReport,
@@ -1021,4 +1025,230 @@ export function extractHumanActionHeuristic(
   }
 
   return null;
+}
+
+export interface AutoTestJudgmentInput {
+  projectName: string;
+  sessionTitle?: string | null;
+  assistantMessage: string;
+  recentUserMessage?: string | null;
+  testability: ProjectTestabilityInfo;
+  humanAction?: HumanActionPlan | null;
+}
+
+/**
+ * Local LLM System Prompt: decide whether automated testing can and should run
+ * right now after an Orca agent's reply.
+ */
+export function buildAutoTestJudgmentSystemPrompt(): string {
+  return [
+    'あなたは「Orcaエージェントからの返答を受け取り、今すぐPC上で自動テストを実行可能かどうかを判断する品質管理担当」です。',
+    '',
+    '【判断基準】',
+    '- `"canAutoTest": true` にする条件（すべて満たす場合のみ）:',
+    '  1. プロジェクトに実行可能な自動検証（テストコマンド・ビルド・静的Web検証など）が存在する。',
+    '  2. Orcaの返答が「機能実装・修正・ビルド・バグ修正など、実際の成果物を変更・作成した報告」を含んでいる。',
+    '  3. PC上の自動コマンドやブラウザ確認で検証できる部分がある（実機ドローン飛行や手動ドライバ設定が必須の項目であっても、プロジェクトにユニットテストやビルド検証があるなら自動テスト対象にしてよい）。',
+    '- `"canAutoTest": false` にする条件（いずれかに当てはまる場合）:',
+    '  1. 実行可能なテスト・ビルド・Web検証手段がプロジェクトに存在しない。',
+    '  2. Orcaが質問・相談・調査報告・方針提案のみを行っており、まだコードや成果物を変更していない。',
+    '  3. 人間の承認や設計選択を待ってから実装する段階である。',
+    '  4. 検証に実機ハードウェア接続・外部ログイン・手動GUI操作のみが必須で、自動コマンドでは全く確認できない。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一のJSONオブジェクトで出力してください（前置き・解説不要）。',
+    '{',
+    '  "canAutoTest": true または false,',
+    '  "reason": "実行可能・不可の理由（人間向けの平易な日本語1文）",',
+    '  "focusCheck": "テスト時に注目すべき振る舞い・仕様ポイント（不可時は空文字）"',
+    '}',
+  ].join('\n');
+}
+
+export function buildAutoTestJudgmentUserPrompt(input: AutoTestJudgmentInput): string {
+  const checks =
+    input.testability.availableChecks.length > 0
+      ? input.testability.availableChecks.join(', ')
+      : '(検出された自動検証なし)';
+  const lines = [
+    `プロジェクト名: ${input.projectName}`,
+    input.sessionTitle ? `セッション題名: ${input.sessionTitle}` : '',
+    `検出種別: ${input.testability.detectedKind}`,
+    `自動検証の候補: ${checks}`,
+    input.humanAction
+      ? `人間アクション判定: kind=${input.humanAction.kind} / headline=${input.humanAction.headline}`
+      : '',
+    input.recentUserMessage
+      ? `\n## 直前のユーザー発言\n${input.recentUserMessage.slice(0, 600)}`
+      : '',
+    '\n## Orcaエージェントからの最新の返答',
+    input.assistantMessage.slice(0, 3200),
+    '',
+    '今この返答に対して、PC上で自動テストを実行可能かつ妥当かどうかをJSONで判定してください。',
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+export function normalizeAutoTestJudgment(
+  raw: Partial<AutoTestJudgment> & Record<string, unknown>,
+  testability: ProjectTestabilityInfo,
+): AutoTestJudgment {
+  const hasRunnable = Boolean(testability.exists && testability.hasRunnableTests);
+  const canAutoTest = hasRunnable && Boolean(raw.canAutoTest);
+  const reason =
+    typeof raw.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim().slice(0, 200)
+      : !hasRunnable
+        ? 'このプロジェクトには自動実行できるテスト・ビルド構成が見つかりませんでした。'
+        : canAutoTest
+          ? '実装・変更の報告があり、PC上で自動テストを実行可能です。'
+          : 'コード変更を伴うテスト対象ではないため自動テストをスキップしました。';
+  const focusCheck =
+    canAutoTest && typeof raw.focusCheck === 'string' ? raw.focusCheck.trim().slice(0, 220) : '';
+  return { canAutoTest, reason, focusCheck };
+}
+
+export interface AutoTestBugEvalInput {
+  projectName: string;
+  sessionTitle?: string | null;
+  recentUserMessage?: string | null;
+  assistantMessage: string;
+  focusCheck?: string;
+  testReport: TestReport;
+}
+
+/**
+ * Local LLM System Prompt: inspect automated test output and produce a concise,
+ * non-technical / symptom-based bug report for both the human and Orca.
+ */
+export function buildAutoTestBugReportSystemPrompt(): string {
+  return [
+    'あなたは「自動テスト結果を読み取り、バグや不具合の有無を整理して報告する品質確認担当」です。',
+    '',
+    '【最重要ルール】',
+    '- 実行されたビルド・テストコマンドが1件でも失敗（FAIL）している、またはWeb画面プローブがエラーになっている場合は、必ず `"passed": false` にしてください。',
+    '- すべてのコマンドと画面確認が正常に通った場合のみ `"passed": true` にしてください。',
+    '- バグ報告（`bugs` および `reportForOrca`）は、コードの書き方や技術実装を指示するのではなく、「どの機能・操作・検証で何が失敗し、どう振る舞うべきか」という**症状・仕様・体験ベース**で簡潔に書いてください。',
+    '- 失敗ログから原因となる不具合を1〜4件に整理して `bugs` にまとめてください（合格時は `[]`）。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一のJSONオブジェクトで出力してください（前置き・解説不要）。',
+    '{',
+    '  "passed": true または false,',
+    '  "summary": "テスト結果のわかりやすい要約（日本語1〜2文）",',
+    '  "bugs": [',
+    '    { "title": "不具合の短い見出し（30文字以内）", "detail": "確認された症状・失敗内容（平易な日本語）" }',
+    '  ],',
+    '  "reportForOrca": "バグがあった場合にOrcaエージェントへ返す簡潔な不具合報告（合格時は空文字）"',
+    '}',
+  ].join('\n');
+}
+
+export function buildAutoTestBugReportUserPrompt(input: AutoTestBugEvalInput): string {
+  const { testReport } = input;
+  const cmdBlock =
+    testReport.commands.length > 0
+      ? testReport.commands
+          .map((c) => {
+            const out = [c.stdout, c.stderr].filter(Boolean).join('\n').trim().slice(0, 2200);
+            return [
+              `### [${c.passed ? 'PASS' : 'FAIL'}] ${c.label} (${c.durationMs}ms)`,
+              `コマンド: ${c.command}`,
+              `終了コード: ${c.exitCode ?? 'timeout'}`,
+              out ? `出力抜粋:\n${out}` : '(出力なし)',
+            ].join('\n');
+          })
+          .join('\n\n')
+      : '(実行コマンドなし)';
+
+  const lines = [
+    `プロジェクト名: ${input.projectName}`,
+    input.sessionTitle ? `セッション題名: ${input.sessionTitle}` : '',
+    input.focusCheck ? `注目ポイント: ${input.focusCheck}` : '',
+    input.recentUserMessage ? `\n## 依頼内容（抜粋）\n${input.recentUserMessage.slice(0, 600)}` : '',
+    `\n## Orcaの実装報告（抜粋）\n${input.assistantMessage.slice(0, 1200)}`,
+    `\n## 自動テスト結果 (overallPassed=${testReport.overallPassed})`,
+    cmdBlock,
+    `\n## 起動・画面プローブ (${testReport.runtimeProbe.kind})`,
+    testReport.runtimeProbe.httpStatus ? `HTTP: ${testReport.runtimeProbe.httpStatus}` : '',
+    testReport.runtimeProbe.notes,
+    testReport.runtimeProbe.browserSnapshot
+      ? `画面スナップショット抜粋:\n${testReport.runtimeProbe.browserSnapshot.slice(0, 2000)}`
+      : '',
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+export function normalizeAutoTestEvaluation(
+  raw: Partial<AutoTestEvaluation> & Record<string, unknown>,
+  testReport: TestReport,
+): AutoTestEvaluation {
+  // Hard guard: never pass if automated commands/probe failed
+  const hardFailed = !testReport.overallPassed || testReport.commands.some((c) => !c.passed);
+  const passed = hardFailed ? false : Boolean(raw.passed);
+
+  const rawBugs: unknown[] = Array.isArray(raw.bugs) ? raw.bugs : [];
+  const bugs: AutoTestBugItem[] = [];
+  for (const item of rawBugs) {
+    if (typeof item === 'string' && item.trim()) {
+      bugs.push({ title: item.trim().slice(0, 40), detail: item.trim().slice(0, 220) });
+    } else if (item && typeof item === 'object') {
+      const o = item as { title?: unknown; detail?: unknown; message?: unknown };
+      const title = String(o.title ?? o.message ?? '').trim();
+      const detail = String(o.detail ?? o.message ?? title).trim();
+      if (!title && !detail) continue;
+      bugs.push({
+        title: (title || detail).slice(0, 44),
+        detail: (detail || title).slice(0, 260),
+      });
+    }
+    if (bugs.length >= 4) break;
+  }
+
+  if (!passed && bugs.length === 0) {
+    const failedCmds = testReport.commands.filter((c) => !c.passed);
+    if (failedCmds.length > 0) {
+      for (const c of failedCmds.slice(0, 3)) {
+        const snippet = [c.stderr, c.stdout].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+        bugs.push({
+          title: `${c.label} が失敗しました`,
+          detail: snippet || `終了コード ${c.exitCode ?? 'timeout'} で失敗しました。`,
+        });
+      }
+    } else {
+      bugs.push({
+        title: '自動検証で異常が検出されました',
+        detail: testReport.runtimeProbe.notes || '自動テストが期待どおり完了しませんでした。',
+      });
+    }
+  }
+
+  const summary =
+    typeof raw.summary === 'string' && raw.summary.trim()
+      ? raw.summary.trim().slice(0, 260)
+      : passed
+        ? `自動テスト（${testReport.commands.length}件）がすべて合格しました。`
+        : `自動テストで ${bugs.length} 件の不具合・失敗が見つかりました。`;
+
+  let reportForOrca = '';
+  if (!passed) {
+    const rawReport = typeof raw.reportForOrca === 'string' ? raw.reportForOrca.trim() : '';
+    const bugLines = bugs.map((b, idx) => `${idx + 1}. **${b.title}**: ${b.detail}`).join('\n');
+    reportForOrca =
+      rawReport ||
+      [
+        '自動テストを実行したところ、以下の不具合が見つかりました。',
+        '',
+        bugLines,
+        '',
+        '期待どおりの振る舞いになり、自動テストがすべて通る状態へ修正をお願いします。',
+      ].join('\n');
+  }
+
+  return {
+    passed,
+    summary,
+    bugs: passed ? [] : bugs,
+    reportForOrca,
+  };
 }

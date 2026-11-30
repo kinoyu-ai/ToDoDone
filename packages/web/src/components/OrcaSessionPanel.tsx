@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bot,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  FlaskConical,
   FolderGit2,
   GitBranch,
   Loader2,
@@ -14,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AutoTestResult,
   InstalledAgentInfo,
   OrcaAgentSummary,
   OrcaProjectSummary,
@@ -108,6 +112,8 @@ export function OrcaSessionPanel({
   const [newChatAgent, setNewChatAgent] = useState(defaultAgent || 'antigravity');
   const [newChatPrompt, setNewChatPrompt] = useState('');
   const [launching, setLaunching] = useState(false);
+  const [runningAutoTest, setRunningAutoTest] = useState(false);
+  const [localAutoTest, setLocalAutoTest] = useState<AutoTestResult | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const prevEntryCountRef = useRef(0);
@@ -341,6 +347,46 @@ export function OrcaSessionPanel({
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              {activeSessionId && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (runningAutoTest || !runnerConnected) return;
+                    setRunningAutoTest(true);
+                    try {
+                      const res = await api.runOrcaSessionAutoTest(activeSessionId, true);
+                      setLocalAutoTest(res.autoTest);
+                      if (res.autoTest.status === 'passed') {
+                        onToast('自動テストに合格しました');
+                      } else if (res.autoTest.status === 'bug_found') {
+                        onToast(
+                          res.autoTest.reportedToOrca
+                            ? 'バグを検出し、Orcaへ自動報告しました'
+                            : '自動テストでバグを検出しました',
+                          'error',
+                        );
+                      } else {
+                        onToast(res.autoTest.judgmentReason || '自動テスト対象外です');
+                      }
+                      if (onRefreshOverview) void onRefreshOverview();
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : String(err), 'error');
+                    } finally {
+                      setRunningAutoTest(false);
+                    }
+                  }}
+                  disabled={runningAutoTest || !runnerConnected}
+                  title="自動テスト可能か判断して実行・バグ報告"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)] disabled:opacity-45"
+                >
+                  {runningAutoTest ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FlaskConical className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  )}
+                  <span className="hidden sm:inline">自動テスト</span>
+                </button>
+              )}
               {targetWorktree && (
                 <button
                   type="button"
@@ -372,6 +418,60 @@ export function OrcaSessionPanel({
               )}
             </div>
           </div>
+
+          {(() => {
+            const effectiveAutoTest = localAutoTest ?? transcript?.autoTest ?? session?.autoTest ?? null;
+            if (!effectiveAutoTest) return null;
+            return (
+              <div
+                className="mt-3 rounded-xl border p-3 text-[12.5px]"
+                style={
+                  effectiveAutoTest.status === 'bug_found' || effectiveAutoTest.status === 'error'
+                    ? { backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)' }
+                    : effectiveAutoTest.status === 'passed'
+                      ? { backgroundColor: 'var(--done-bg)', borderColor: 'var(--done-border)' }
+                      : { backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border)' }
+                }
+              >
+                <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--ink)]">
+                  {effectiveAutoTest.status === 'bug_found' ? (
+                    <AlertTriangle className="h-3.5 w-3.5" style={{ color: 'var(--danger)' }} />
+                  ) : effectiveAutoTest.status === 'passed' ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" style={{ color: 'var(--done)' }} />
+                  ) : (
+                    <FlaskConical className="h-3.5 w-3.5 text-[var(--ink-2)]" />
+                  )}
+                  <span>
+                    {effectiveAutoTest.status === 'bug_found'
+                      ? `自動テスト: バグ検出 (${effectiveAutoTest.bugs.length}件)`
+                      : effectiveAutoTest.status === 'passed'
+                        ? '自動テスト: 合格'
+                        : effectiveAutoTest.status === 'running'
+                          ? '自動テスト実行中...'
+                          : effectiveAutoTest.status === 'judging'
+                            ? '自動テスト可否を判断中...'
+                            : '自動テスト対象外'}
+                  </span>
+                  {effectiveAutoTest.reportedToOrca && (
+                    <span className="font-mono-data rounded bg-[var(--ink)] px-1.5 py-0.5 text-[10.5px] text-[var(--bg-surface)]">
+                      Orcaへ自動報告済
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-[var(--ink-2)]">{effectiveAutoTest.summary}</p>
+                {effectiveAutoTest.bugs.length > 0 && (
+                  <ul className="mt-1.5 space-y-1 border-t border-[var(--danger-border)] pt-1.5">
+                    {effectiveAutoTest.bugs.map((b, idx) => (
+                      <li key={idx}>
+                        <span className="font-semibold text-[var(--ink)]">{b.title}: </span>
+                        <span className="text-[var(--ink-2)]">{b.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          })()}
 
           {showNewChat && targetWorktree && (
             <form

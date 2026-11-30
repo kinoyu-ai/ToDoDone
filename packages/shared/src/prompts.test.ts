@@ -4,6 +4,8 @@ import {
   extractHumanActionHeuristic,
   extractJsonObject,
   extractQuestionFromMessage,
+  normalizeAutoTestEvaluation,
+  normalizeAutoTestJudgment,
   normalizeHumanActionPlan,
   normalizeSpecDocument,
   normalizeSpecFeedback,
@@ -148,4 +150,40 @@ test('extractHumanActionHeuristic detects PC and physical device steps without L
   assert.equal(plan.steps[0].target, 'Tello本体');
   assert.equal(plan.steps[1].target, 'PC');
   assert.equal(plan.source, 'heuristic');
+});
+
+test('normalizeAutoTestJudgment blocks auto-test when project has no runnable checks', () => {
+  const res = normalizeAutoTestJudgment(
+    { canAutoTest: true, reason: 'テストできそう', focusCheck: '動作確認' },
+    { exists: true, detectedKind: 'unknown', hasRunnableTests: false, availableChecks: [], sampleFiles: [] },
+  );
+  assert.equal(res.canAutoTest, false);
+});
+
+test('normalizeAutoTestEvaluation enforces hard fail guard and synthesizes bug report', () => {
+  const evalRes = normalizeAutoTestEvaluation(
+    { passed: true, summary: '問題なさそう', bugs: [] },
+    {
+      overallPassed: false,
+      detectedKind: 'node',
+      commands: [
+        {
+          label: 'test',
+          command: 'npm test',
+          exitCode: 1,
+          passed: false,
+          durationMs: 420,
+          stdout: '',
+          stderr: 'AssertionError: expected 2 to equal 3',
+        },
+      ],
+      runtimeProbe: { kind: 'none', notes: '' },
+      filesSummary: ['package.json'],
+      readmeExcerpt: '',
+      executedAt: new Date().toISOString(),
+    },
+  );
+  assert.equal(evalRes.passed, false);
+  assert.equal(evalRes.bugs.length, 1);
+  assert.match(evalRes.reportForOrca, /不具合/);
 });

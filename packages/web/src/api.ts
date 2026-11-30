@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AutoTestResult,
   CreateTaskInput,
   HumanActionPlan,
   LlmModelInfo,
@@ -108,6 +109,14 @@ export const api = {
       {
         method: 'POST',
         body: '{}',
+      },
+    ),
+  runOrcaSessionAutoTest: (sessionId: string, allowAutoReport = true) =>
+    request<{ autoTest: AutoTestResult; overview: OrcaOverview }>(
+      `/api/orca/sessions/${encodeURIComponent(sessionId)}/autotest`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ allowAutoReport }),
       },
     ),
   dismissOrcaSession: (sessionId: string) =>

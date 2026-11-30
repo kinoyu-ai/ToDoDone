@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import type { RuntimeProbeResult, TestCommandResult, TestReport } from '@tododone/shared';
+import type {
+  ProjectTestabilityInfo,
+  RuntimeProbeResult,
+  TestCommandResult,
+  TestReport,
+} from '@tododone/shared';
 import { killProcessTree, runShellCommand } from './exec.js';
 import { probeUrlWithOrcaBrowser } from './orca.js';
 
@@ -219,6 +225,101 @@ async function runWebServerProbe(
   }
 }
 
+function findVenvPytestCommand(projectDir: string): string | null {
+  const candidates = [
+    path.join(projectDir, '.venv', 'Scripts', 'pytest.exe'),
+    path.join(projectDir, 'venv', 'Scripts', 'pytest.exe'),
+    path.join(projectDir, '.venv', 'bin', 'pytest'),
+    path.join(projectDir, 'venv', 'bin', 'pytest'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      return `"${c}" -q`;
+    }
+  }
+  return null;
+}
+
+export function inspectProjectTestability(projectDir: string): ProjectTestabilityInfo {
+  if (!projectDir || !fs.existsSync(projectDir)) {
+    return {
+      exists: false,
+      detectedKind: 'unknown',
+      hasRunnableTests: false,
+      availableChecks: [],
+      sampleFiles: [],
+    };
+  }
+
+  const resolved = path.resolve(projectDir).toLowerCase();
+  const home = path.resolve(os.homedir()).toLowerCase();
+  if (resolved === home) {
+    return {
+      exists: true,
+      detectedKind: 'home',
+      hasRunnableTests: false,
+      availableChecks: [],
+      sampleFiles: [],
+    };
+  }
+
+  const verifyConfig = readVerifyConfig(projectDir);
+  const filesSummary = collectProjectFiles(projectDir, 120);
+  const pkg = readPackageJson(projectDir);
+  const checks: string[] = [];
+  let detectedKind = verifyConfig?.kind ?? 'unknown';
+
+  if (verifyConfig?.buildCommand) checks.push(`build: ${verifyConfig.buildCommand}`);
+  if (verifyConfig?.testCommand) checks.push(`test: ${verifyConfig.testCommand}`);
+  if (verifyConfig?.startCommand && verifyConfig?.url) checks.push(`web: ${verifyConfig.url}`);
+  if (verifyConfig?.cliCommand) checks.push(`cli: ${verifyConfig.cliCommand}`);
+
+  if (checks.length === 0) {
+    if (pkg) {
+      detectedKind = detectedKind === 'unknown' ? 'node' : detectedKind;
+      if (pkg.scripts?.build) checks.push('npm run build');
+      if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
+        checks.push('npm test');
+      }
+    } else if (
+      fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
+      fs.existsSync(path.join(projectDir, 'pytest.ini')) ||
+      fs.existsSync(path.join(projectDir, 'requirements.txt')) ||
+      filesSummary.some((f) => f.endsWith('.py'))
+    ) {
+      detectedKind = detectedKind === 'unknown' ? 'python' : detectedKind;
+      const hasPyTests = filesSummary.some(
+        (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
+      );
+      if (hasPyTests) {
+        checks.push(findVenvPytestCommand(projectDir) ? 'pytest (.venv)' : 'pytest / unittest');
+      }
+    } else if (fs.existsSync(path.join(projectDir, 'go.mod'))) {
+      detectedKind = detectedKind === 'unknown' ? 'go' : detectedKind;
+      checks.push('go test ./...');
+    } else if (fs.existsSync(path.join(projectDir, 'Cargo.toml'))) {
+      detectedKind = detectedKind === 'unknown' ? 'rust' : detectedKind;
+      checks.push('cargo test');
+    }
+  }
+
+  if (fs.existsSync(path.join(projectDir, 'dist', 'index.html'))) {
+    if (detectedKind === 'unknown') detectedKind = 'web';
+    checks.push('static probe: dist/index.html');
+  } else if (fs.existsSync(path.join(projectDir, 'index.html'))) {
+    if (detectedKind === 'unknown') detectedKind = 'static';
+    checks.push('static probe: index.html');
+  }
+
+  return {
+    exists: true,
+    detectedKind,
+    hasRunnableTests: checks.length > 0,
+    availableChecks: checks,
+    sampleFiles: filesSummary.slice(0, 20),
+  };
+}
+
 export async function runAutomatedVerification(params: {
   projectDir: string;
   timeoutSeconds: number;
@@ -290,8 +391,10 @@ export async function runAutomatedVerification(params: {
       (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
     );
     if (hasPyTests) {
-      const pytestOk = await execAndRecord('pytest', 'pytest -q');
-      if (!pytestOk && commands[commands.length - 1]?.stderr.toLowerCase().includes('not recognized')) {
+      const venvPytest = findVenvPytestCommand(projectDir);
+      const pytestCmd = venvPytest ?? 'pytest -q';
+      const pytestOk = await execAndRecord('pytest', pytestCmd);
+      if (!pytestOk && !venvPytest && commands[commands.length - 1]?.stderr.toLowerCase().includes('not recognized')) {
         commands.pop();
         await execAndRecord('unittest', 'python -m unittest discover -v');
       }

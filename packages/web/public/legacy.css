@@ -623,6 +623,91 @@ html.theme-dark .proj-tag {
   font-weight: 700;
 }
 
+.action-chip.is-bug {
+  background-color: #fee2e2;
+  color: #b91c1c;
+}
+
+html.theme-dark .action-chip.is-bug {
+  background-color: #3b1111;
+  color: #fca5a5;
+}
+
+.action-chip.is-pass {
+  background-color: #dcfce7;
+  color: #15803d;
+}
+
+html.theme-dark .action-chip.is-pass {
+  background-color: #0d2818;
+  color: #4ade80;
+}
+
+.autotest-box {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #d5d9e0;
+  background-color: #ffffff;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+html.theme-dark .autotest-box {
+  border-color: #2d3643;
+  background-color: #14181f;
+}
+
+.autotest-box.is-bug {
+  border-color: #fca5a5;
+  background-color: #fef2f2;
+}
+
+html.theme-dark .autotest-box.is-bug {
+  border-color: #991b1b;
+  background-color: #2b1111;
+}
+
+.autotest-box.is-pass {
+  border-color: #86efac;
+  background-color: #ecfdf3;
+}
+
+html.theme-dark .autotest-box.is-pass {
+  border-color: #166534;
+  background-color: #0d2818;
+}
+
+.autotest-head {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.autotest-cmd {
+  display: inline-block;
+  margin: 4px 6px 0 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid #d5d9e0;
+  background-color: #f3f4f6;
+  font-size: 11px;
+}
+
+html.theme-dark .autotest-cmd {
+  border-color: #36404f;
+  background-color: #1c222b;
+}
+
+.autotest-bug-item {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #fecaca;
+}
+
+html.theme-dark .autotest-bug-item {
+  border-top-color: #7f1d1d;
+}
+
 .llm-tag {
   display: inline-block;
   margin-left: 6px;

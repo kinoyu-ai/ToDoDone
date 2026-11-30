@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
+  FlaskConical,
   Loader2,
   MessageSquare,
   MonitorSmartphone,
@@ -9,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AutoTestResult,
   ExtractedQuestion,
   HumanActionKind,
   HumanActionPlan,
@@ -22,6 +26,7 @@ interface QuestionDrawerProps {
   projectName: string;
   initialQuestion: ExtractedQuestion | null;
   initialAction?: HumanActionPlan | null;
+  initialAutoTest?: AutoTestResult | null;
   fallbackMessage: string | null;
   runnerConnected: boolean;
   onAnswered: () => void;
@@ -45,6 +50,7 @@ export function QuestionDrawer({
   projectName,
   initialQuestion,
   initialAction = null,
+  initialAutoTest = null,
   fallbackMessage,
   runnerConnected,
   onAnswered,
@@ -55,8 +61,10 @@ export function QuestionDrawer({
 }: QuestionDrawerProps) {
   const [transcript, setTranscript] = useState<OrcaSessionTranscript | null>(null);
   const [manualAction, setManualAction] = useState<HumanActionPlan | null>(null);
+  const [manualAutoTest, setManualAutoTest] = useState<AutoTestResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
   const [customText, setCustomText] = useState('');
   const [sending, setSending] = useState(false);
@@ -92,6 +100,7 @@ export function QuestionDrawer({
   };
 
   const actionPlan = pickBestAction();
+  const autoTest = manualAutoTest ?? transcript?.autoTest ?? initialAutoTest ?? null;
   const effectiveQuestion = transcript?.extractedQuestion ?? initialQuestion;
   const lastAssistantText =
     transcript?.entries
@@ -149,6 +158,31 @@ export function QuestionDrawer({
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setAnalyzing(false);
+    }
+  };
+
+  const handleRunAutoTest = async () => {
+    if (testing || !runnerConnected) return;
+    setTesting(true);
+    try {
+      const res = await api.runOrcaSessionAutoTest(sessionId, true);
+      setManualAutoTest(res.autoTest);
+      if (res.autoTest.status === 'passed') {
+        onToast('自動テストに合格しました');
+      } else if (res.autoTest.status === 'bug_found') {
+        onToast(
+          res.autoTest.reportedToOrca
+            ? 'バグを検出し、Orcaへ自動報告しました'
+            : 'バグを検出しました（詳細を確認してください）',
+          'error',
+        );
+      } else {
+        onToast(res.autoTest.judgmentReason || '自動テスト対象外と判断されました');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -217,6 +251,81 @@ export function QuestionDrawer({
           <X className="h-4 w-4" strokeWidth={1.75} />
         </button>
       </div>
+
+      {/* Auto-Test Judgment / Verification / Bug Report Card */}
+      {autoTest && (
+        <div
+          className="mt-3 rounded-xl border p-3 text-[13px]"
+          style={
+            autoTest.status === 'bug_found' || autoTest.status === 'error'
+              ? {
+                  backgroundColor: 'var(--danger-bg)',
+                  borderColor: 'var(--danger-border)',
+                  color: 'var(--ink)',
+                }
+              : autoTest.status === 'passed'
+                ? {
+                    backgroundColor: 'var(--done-bg)',
+                    borderColor: 'var(--done-border)',
+                    color: 'var(--ink)',
+                  }
+                : {
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--ink)',
+                  }
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2 font-semibold">
+            {autoTest.status === 'bug_found' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
+            ) : autoTest.status === 'passed' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--done)' }} />
+            ) : (
+              <FlaskConical className="h-4 w-4 shrink-0 text-[var(--ink-2)]" />
+            )}
+            <span>
+              {autoTest.status === 'bug_found'
+                ? `自動テストでバグ検出 (${autoTest.bugs.length}件)`
+                : autoTest.status === 'passed'
+                  ? '自動テスト合格'
+                  : autoTest.status === 'running'
+                    ? '自動テスト実行中...'
+                    : autoTest.status === 'judging'
+                      ? '自動テスト可否を判断中...'
+                      : '自動テスト判定: 対象外'}
+            </span>
+            {autoTest.reportedToOrca && (
+              <span className="font-mono-data rounded bg-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--bg-surface)]">
+                Orcaへ自動報告済
+              </span>
+            )}
+          </div>
+          <p className="mt-1 leading-relaxed text-[var(--ink-2)]">{autoTest.summary}</p>
+          {autoTest.commandSummary.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {autoTest.commandSummary.map((cmd, idx) => (
+                <span
+                  key={idx}
+                  className="font-mono-data rounded border border-[var(--border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--ink-2)]"
+                >
+                  {cmd}
+                </span>
+              ))}
+            </div>
+          )}
+          {autoTest.bugs.length > 0 && (
+            <ul className="mt-2 space-y-1.5 border-t border-[var(--danger-border)] pt-2">
+              {autoTest.bugs.map((b, idx) => (
+                <li key={idx} className="text-[12.5px] leading-snug">
+                  <span className="font-semibold text-[var(--ink)]">{b.title}: </span>
+                  <span className="text-[var(--ink-2)]">{b.detail}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Physical / PC / Device Steps Checklist (when human action involves operating a PC or device) */}
       {steps.length > 0 && (
@@ -324,7 +433,18 @@ export function QuestionDrawer({
           </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={testing || !runnerConnected}
+            onClick={() => void handleRunAutoTest()}
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)] disabled:opacity-45"
+            title="自動テスト可能か判定し、テスト実行・バグ報告を行う"
+          >
+            {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FlaskConical className="h-4 w-4" strokeWidth={1.75} />}
+            <span>{testing ? 'テスト中...' : '自動テスト'}</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenFullChat}

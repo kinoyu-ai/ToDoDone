@@ -14,10 +14,13 @@ import type {
 import { checkGhReady } from './git.js';
 import {
   analyzeHumanActionWithLocalLlm,
+  evaluateAutoTestWithLocalLlm,
   generateSpecWithLocalLlm,
+  judgeAutoTestWithLocalLlm,
   listLlmModels,
   testLlmFromRunner,
 } from './llm.js';
+import { inspectProjectTestability, runAutomatedVerification } from './tester.js';
 import {
   checkOrcaReady,
   getOrcaOverview,
@@ -316,6 +319,51 @@ class ToDoDoneRunner {
             assistantMessage,
             recentUserMessage,
             messageHash,
+          });
+          break;
+        }
+        case 'llm_judge_auto_test': {
+          const { settings, ...input } = payload as {
+            settings: AppSettings;
+            projectName: string;
+            sessionTitle?: string | null;
+            assistantMessage: string;
+            recentUserMessage?: string | null;
+            testability: import('@tododone/shared').ProjectTestabilityInfo;
+            humanAction?: import('@tododone/shared').HumanActionPlan | null;
+          };
+          result = await judgeAutoTestWithLocalLlm(settings, input);
+          break;
+        }
+        case 'llm_evaluate_auto_test': {
+          const { settings, ...input } = payload as {
+            settings: AppSettings;
+            projectName: string;
+            sessionTitle?: string | null;
+            recentUserMessage?: string | null;
+            assistantMessage: string;
+            focusCheck?: string;
+            testReport: import('@tododone/shared').TestReport;
+          };
+          result = await evaluateAutoTestWithLocalLlm(settings, input);
+          break;
+        }
+        case 'project_inspect_testability': {
+          const { projectDir } = payload as { projectDir: string };
+          result = inspectProjectTestability(projectDir);
+          break;
+        }
+        case 'project_run_verification': {
+          const { projectDir, timeoutSeconds, worktreeId } = payload as {
+            projectDir: string;
+            timeoutSeconds?: number;
+            worktreeId?: string | null;
+          };
+          result = await runAutomatedVerification({
+            projectDir,
+            timeoutSeconds: timeoutSeconds ?? 120,
+            worktreeId: worktreeId ?? null,
+            onLog: (m) => console.log(`[auto-test] ${m}`),
           });
           break;
         }

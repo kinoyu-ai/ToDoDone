@@ -1,4 +1,8 @@
 import {
+  buildAutoTestBugReportSystemPrompt,
+  buildAutoTestBugReportUserPrompt,
+  buildAutoTestJudgmentSystemPrompt,
+  buildAutoTestJudgmentUserPrompt,
   buildHumanActionAnalysisSystemPrompt,
   buildHumanActionAnalysisUserPrompt,
   buildMemoUpdateSystemPrompt,
@@ -11,12 +15,18 @@ import {
   buildTriageUserPrompt,
   extractJsonObject,
   hashMessageText,
+  normalizeAutoTestEvaluation,
+  normalizeAutoTestJudgment,
   normalizeHumanActionPlan,
   normalizeSpecDocument,
   normalizeSpecFeedback,
   normalizeTriageDecision,
   renderSpecMarkdown,
   type AppSettings,
+  type AutoTestBugEvalInput,
+  type AutoTestEvaluation,
+  type AutoTestJudgment,
+  type AutoTestJudgmentInput,
   type HumanActionAnalysisInput,
   type HumanActionPlan,
   type LlmModelInfo,
@@ -338,4 +348,42 @@ export async function analyzeHumanActionWithLocalLlm(
   const parsed = extractJsonObject<Partial<HumanActionPlan> & Record<string, unknown>>(content);
   const plan = normalizeHumanActionPlan(parsed, hash, input.assistantMessage, model, 'llm');
   return { plan, model };
+}
+
+export async function judgeAutoTestWithLocalLlm(
+  settings: AppSettings,
+  input: AutoTestJudgmentInput,
+  hubProxy?: HubLlmProxy,
+): Promise<{ judgment: AutoTestJudgment; model: string }> {
+  const { model, content } = await callLocalLlm(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.2) },
+    [
+      { role: 'system', content: buildAutoTestJudgmentSystemPrompt() },
+      { role: 'user', content: buildAutoTestJudgmentUserPrompt(input) },
+    ],
+    120_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<Partial<AutoTestJudgment> & Record<string, unknown>>(content);
+  const judgment = normalizeAutoTestJudgment(parsed, input.testability);
+  return { judgment, model };
+}
+
+export async function evaluateAutoTestWithLocalLlm(
+  settings: AppSettings,
+  input: AutoTestBugEvalInput,
+  hubProxy?: HubLlmProxy,
+): Promise<{ evaluation: AutoTestEvaluation; model: string }> {
+  const { model, content } = await callLocalLlm(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.2) },
+    [
+      { role: 'system', content: buildAutoTestBugReportSystemPrompt() },
+      { role: 'user', content: buildAutoTestBugReportUserPrompt(input) },
+    ],
+    150_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<Partial<AutoTestEvaluation> & Record<string, unknown>>(content);
+  const evaluation = normalizeAutoTestEvaluation(parsed, input.testReport);
+  return { evaluation, model };
 }

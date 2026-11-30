@@ -353,13 +353,17 @@ export function App() {
       for (const wt of proj.worktrees) {
         for (const agent of wt.agents) {
           if (taskSessionIds.has(agent.orcaSessionId)) continue;
-          const isLive = agent.state === 'working';
-          const hasQuestion = agent.needsAttention;
-          if (isLive || hasQuestion) {
+          const autoTest = agent.autoTest ?? null;
+          const isTesting = autoTest?.status === 'judging' || autoTest?.status === 'running';
+          const hasBug = autoTest?.status === 'bug_found';
+          const isTestPassed = autoTest?.status === 'passed';
+          const isLive = agent.state === 'working' || isTesting;
+          const hasQuestion = agent.needsAttention || hasBug;
+          if (isLive || hasQuestion || isTestPassed) {
             surfacedSessionIds.add(agent.orcaSessionId);
             rows.push({
               key: `orca:${agent.orcaSessionId}`,
-              priority: hasQuestion ? 0 : 1,
+              priority: hasQuestion ? 0 : isLive ? 1 : 2,
               updatedAtMs: agent.updatedAt || wt.lastActivityAt || 0,
               kind: 'orca_live',
               project: proj,
@@ -367,8 +371,8 @@ export function App() {
               agent,
               hasQuestion,
               isActive: isLive,
-              isDone: false,
-              isFreshDone: false,
+              isDone: isTestPassed && !hasQuestion && !isLive,
+              isFreshDone: isTestPassed && !hasQuestion && !isLive,
               questionSessionId: agent.orcaSessionId,
               questionReplyTarget: agent.replyTarget,
               projectLabel: proj.name,
@@ -822,46 +826,65 @@ export function App() {
                   : null;
 
               const humanAction = agent?.humanAction ?? null;
+              const autoTest = agent?.autoTest ?? null;
               const isDeviceAction = Boolean(
                 row.hasQuestion && humanAction?.needsHumanAction && humanAction.kind === 'device_action',
               );
               const actionKindChip =
-                row.hasQuestion && humanAction?.needsHumanAction
-                  ? humanAction.kind === 'device_action'
-                    ? 'PC・操作'
-                    : humanAction.kind === 'approval'
-                      ? '承認待ち'
-                      : humanAction.kind === 'review'
-                        ? '確認'
-                        : '質問'
-                  : null;
+                autoTest?.status === 'bug_found'
+                  ? autoTest.reportedToOrca
+                    ? `BUG ${autoTest.bugs.length || 1}件 · Orca報告済`
+                    : `BUG ${autoTest.bugs.length || 1}件`
+                  : row.hasQuestion && humanAction?.needsHumanAction
+                    ? humanAction.kind === 'device_action'
+                      ? 'PC・操作'
+                      : humanAction.kind === 'approval'
+                        ? '承認待ち'
+                        : humanAction.kind === 'review'
+                          ? '確認'
+                          : '質問'
+                    : null;
 
               const titleText = task ? task.title : agent?.title ?? 'Orca セッション';
-              const subtitleText = row.hasQuestion
-                ? humanAction?.needsHumanAction
-                  ? humanAction.steps.length > 0
-                    ? `${humanAction.headline}（手順 ${humanAction.steps.length}件）`
-                    : `${humanAction.headline} — ${humanAction.summary}`
-                  : agent?.extractedQuestion?.summary ||
-                    agent?.attentionReason ||
-                    (task?.status === 'needs_review' ? '確認・フィードバック待ち' : 'Orcaから質問があります')
-                : countdownSec !== null
-                  ? `あと ${countdownSec} 秒で自動開始`
-                  : task
-                    ? task.triageReason || task.memo
-                    : agent?.lastAssistantMessage || 'Orcaで実行中';
+              const subtitleText =
+                autoTest?.status === 'judging'
+                  ? '自動テスト可能かどうかローカルLLMが判断中...'
+                  : autoTest?.status === 'running'
+                    ? autoTest.summary || '自動テストを実行中...'
+                    : autoTest?.status === 'bug_found'
+                      ? autoTest.summary
+                      : autoTest?.status === 'passed' && !row.hasQuestion
+                        ? `自動テスト合格: ${autoTest.summary}`
+                        : row.hasQuestion
+                          ? humanAction?.needsHumanAction
+                            ? humanAction.steps.length > 0
+                              ? `${humanAction.headline}（手順 ${humanAction.steps.length}件）`
+                              : `${humanAction.headline} — ${humanAction.summary}`
+                            : agent?.extractedQuestion?.summary ||
+                              agent?.attentionReason ||
+                              (task?.status === 'needs_review' ? '確認・フィードバック待ち' : 'Orcaから質問があります')
+                          : countdownSec !== null
+                            ? `あと ${countdownSec} 秒で自動開始`
+                            : task
+                              ? task.triageReason || task.memo
+                              : agent?.lastAssistantMessage || 'Orcaで実行中';
 
               const statusMeta = task ? STATUS_META[task.status] : null;
               const orcaTone = agent ? orcaStateTone(agent.state) : null;
-              const statusCode = row.hasQuestion
-                ? '回答待ち'
-                : countdownSec !== null
-                  ? `${countdownSec}s`
-                  : task
-                    ? task.currentIteration > 0 && task.status !== 'done'
-                      ? `${statusMeta!.code} ${task.currentIteration}/${task.maxIterations}`
-                      : statusMeta!.code
-                    : orcaTone?.code ?? 'LIVE';
+              const statusCode =
+                autoTest?.status === 'judging'
+                  ? 'TEST判定'
+                  : autoTest?.status === 'running'
+                    ? 'TESTING'
+                    : row.hasQuestion
+                      ? '回答待ち'
+                      : countdownSec !== null
+                        ? `${countdownSec}s`
+                        : task
+                          ? task.currentIteration > 0 && task.status !== 'done'
+                            ? `${statusMeta!.code} ${task.currentIteration}/${task.maxIterations}`
+                            : statusMeta!.code
+                          : orcaTone?.code ?? 'LIVE';
 
               const openDetail = () => {
                 if (task) {
@@ -978,8 +1001,23 @@ export function App() {
                           </span>
                         )}
                         {actionKindChip && (
-                          <span className="font-mono-data rounded bg-[var(--alert)] px-1.5 py-0.5 text-[11px] font-bold text-[var(--alert-ink)]">
+                          <span
+                            className="font-mono-data rounded px-1.5 py-0.5 text-[11px] font-bold"
+                            style={
+                              autoTest?.status === 'bug_found'
+                                ? { backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }
+                                : { backgroundColor: 'var(--alert)', color: 'var(--alert-ink)' }
+                            }
+                          >
                             {actionKindChip}
+                          </span>
+                        )}
+                        {autoTest?.status === 'passed' && (
+                          <span
+                            className="font-mono-data rounded px-1.5 py-0.5 text-[11px] font-bold"
+                            style={{ backgroundColor: 'var(--done-bg)', color: 'var(--done)' }}
+                          >
+                            TEST PASS
                           </span>
                         )}
                         <span className="line-clamp-1 flex-1 text-[var(--ink-2)]">
@@ -1065,6 +1103,7 @@ export function App() {
                       projectName={row.projectLabel ?? titleText}
                       initialQuestion={agent?.extractedQuestion ?? null}
                       initialAction={humanAction}
+                      initialAutoTest={autoTest}
                       fallbackMessage={agent?.lastAssistantMessage ?? null}
                       runnerConnected={runner.connected}
                       onAnswered={() => {

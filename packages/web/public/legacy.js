@@ -64,6 +64,7 @@
     transcriptCache: {},
     transcriptLoading: {},
     analyzingSession: {},
+    testingSession: {},
     checkedSteps: {},
     replyDrafts: {},
     sendingKey: null,
@@ -554,13 +555,17 @@
         for (k = 0; k < agents.length; k++) {
           var ag = agents[k];
           if (taskSessionSet[ag.orcaSessionId]) continue;
-          var isLive = ag.state === 'working';
-          var agQ = Boolean(ag.needsAttention);
-          if (isLive || agQ) {
+          var agTest = ag.autoTest || null;
+          var isTesting = Boolean(agTest && (agTest.status === 'judging' || agTest.status === 'running'));
+          var hasBug = Boolean(agTest && agTest.status === 'bug_found');
+          var isTestPass = Boolean(agTest && agTest.status === 'passed');
+          var isLive = ag.state === 'working' || isTesting;
+          var agQ = Boolean(ag.needsAttention || hasBug);
+          if (isLive || agQ || isTestPass) {
             surfaced[ag.orcaSessionId] = true;
             rows.push({
               key: 'orca:' + ag.orcaSessionId,
-              priority: agQ ? 0 : 1,
+              priority: agQ ? 0 : isLive ? 1 : 2,
               updatedAtMs: ag.updatedAt || wt.lastActivityAt || 0,
               kind: 'orca_live',
               task: null,
@@ -569,8 +574,8 @@
               agent: ag,
               hasQuestion: agQ,
               isActive: isLive,
-              isDone: false,
-              isFreshDone: false,
+              isDone: isTestPass && !agQ && !isLive,
+              isFreshDone: isTestPass && !agQ && !isLive,
               questionSessionId: ag.orcaSessionId,
               questionReplyTarget: ag.replyTarget || null,
               projectLabel: proj.name
@@ -795,6 +800,59 @@
     return fromCached || fromAgent || null;
   }
 
+  function renderAutoTestBoxHtml(autoTest) {
+    if (!autoTest) return '';
+    var boxCls = 'autotest-box';
+    var headText = '自動テスト判定: 対象外';
+    if (autoTest.status === 'bug_found') {
+      boxCls += ' is-bug';
+      headText = '自動テスト: バグ検出 (' + ((autoTest.bugs && autoTest.bugs.length) || 1) + '件)';
+    } else if (autoTest.status === 'error') {
+      boxCls += ' is-bug';
+      headText = '自動テストエラー';
+    } else if (autoTest.status === 'passed') {
+      boxCls += ' is-pass';
+      headText = '自動テスト: 合格';
+    } else if (autoTest.status === 'running') {
+      headText = '自動テスト実行中...';
+    } else if (autoTest.status === 'judging') {
+      headText = '自動テスト可否を判断中...';
+    }
+
+    var h = [];
+    h.push('<div class="' + boxCls + '">');
+    h.push(
+      '<div class="autotest-head">' +
+        escapeHtml(headText) +
+        (autoTest.reportedToOrca ? ' <span class="llm-tag mono">Orcaへ自動報告済</span>' : '') +
+        '</div>'
+    );
+    if (autoTest.summary) {
+      h.push('<div>' + escapeHtml(autoTest.summary) + '</div>');
+    }
+    if (autoTest.commandSummary && autoTest.commandSummary.length > 0) {
+      h.push('<div>');
+      for (var ci = 0; ci < autoTest.commandSummary.length; ci++) {
+        h.push('<span class="autotest-cmd mono">' + escapeHtml(autoTest.commandSummary[ci]) + '</span>');
+      }
+      h.push('</div>');
+    }
+    if (autoTest.bugs && autoTest.bugs.length > 0) {
+      for (var bi = 0; bi < autoTest.bugs.length; bi++) {
+        var b = autoTest.bugs[bi];
+        h.push(
+          '<div class="autotest-bug-item"><strong>' +
+            escapeHtml(b.title || '不具合') +
+            ': </strong>' +
+            escapeHtml(b.detail || '') +
+            '</div>'
+        );
+      }
+    }
+    h.push('</div>');
+    return h.join('');
+  }
+
   // --- Render Board ---
   function renderQuestionDrawerHtml(row) {
     var sessionId = row.questionSessionId;
@@ -895,6 +953,12 @@
     }
     html.push('<div class="q-summary">' + renderMarkdown(summary) + '</div>');
 
+    var drawerAutoTest =
+      (cached && cached.autoTest) || (row.agent && row.agent.autoTest) || null;
+    if (drawerAutoTest) {
+      html.push(renderAutoTestBoxHtml(drawerAutoTest));
+    }
+
     if (steps.length > 0) {
       html.push('<div class="steps-box">');
       html.push('<div class="steps-head">人間側で行う操作（タップでチェック）</div>');
@@ -964,6 +1028,18 @@
         (sending ? '送信中' : '送信') +
         '</button>'
     );
+    if (sessionId) {
+      var testingNow = Boolean(state.testingSession[sessionId]);
+      html.push(
+        '<button type="button" class="q-full-btn" data-action="run-autotest" data-session-id="' +
+          escapeHtml(sessionId) +
+          '"' +
+          (testingNow || !state.runner.connected ? ' disabled="disabled"' : '') +
+          '>' +
+          (testingNow ? 'テスト中...' : '自動テスト') +
+          '</button>'
+      );
+    }
     html.push(
       '<button type="button" class="q-full-btn" data-action="open-row-detail" data-key="' +
         escapeHtml(row.key) +
@@ -1103,22 +1179,41 @@
             : '項目';
 
         var humanAction = row.agent && row.agent.humanAction ? row.agent.humanAction : null;
+        var rowAutoTest = row.agent && row.agent.autoTest ? row.agent.autoTest : null;
         var isDeviceAction = Boolean(
           row.hasQuestion && humanAction && humanAction.needsHumanAction && humanAction.kind === 'device_action'
         );
-        var actionChip =
-          row.hasQuestion && humanAction && humanAction.needsHumanAction
-            ? humanAction.kind === 'device_action'
+        var actionChipCls = 'action-chip mono';
+        var actionChip = '';
+        if (rowAutoTest && rowAutoTest.status === 'bug_found') {
+          actionChipCls += ' is-bug';
+          actionChip = rowAutoTest.reportedToOrca
+            ? 'BUG ' + ((rowAutoTest.bugs && rowAutoTest.bugs.length) || 1) + '件 · Orca報告済'
+            : 'BUG ' + ((rowAutoTest.bugs && rowAutoTest.bugs.length) || 1) + '件';
+        } else if (rowAutoTest && rowAutoTest.status === 'passed') {
+          actionChipCls += ' is-pass';
+          actionChip = 'TEST PASS';
+        } else if (row.hasQuestion && humanAction && humanAction.needsHumanAction) {
+          actionChip =
+            humanAction.kind === 'device_action'
               ? 'PC・操作'
               : humanAction.kind === 'approval'
                 ? '承認待ち'
                 : humanAction.kind === 'review'
                   ? '確認'
-                  : '質問'
-            : '';
+                  : '質問';
+        }
 
         var subText = '';
-        if (row.hasQuestion && humanAction && humanAction.needsHumanAction) {
+        if (rowAutoTest && rowAutoTest.status === 'judging') {
+          subText = '自動テスト可能かローカルLLMが判断中...';
+        } else if (rowAutoTest && rowAutoTest.status === 'running') {
+          subText = rowAutoTest.summary || '自動テストを実行中...';
+        } else if (rowAutoTest && rowAutoTest.status === 'bug_found') {
+          subText = truncate(rowAutoTest.summary, 92);
+        } else if (rowAutoTest && rowAutoTest.status === 'passed' && !row.hasQuestion) {
+          subText = '自動テスト合格: ' + truncate(rowAutoTest.summary, 80);
+        } else if (row.hasQuestion && humanAction && humanAction.needsHumanAction) {
           subText =
             humanAction.steps && humanAction.steps.length > 0
               ? humanAction.headline + '（手順 ' + humanAction.steps.length + '件）'
@@ -1159,7 +1254,11 @@
           iconCls += ' is-active';
           iconText = '…';
           pillCls += ' is-active';
-          if (row.task) {
+          if (rowAutoTest && rowAutoTest.status === 'judging') {
+            pillText = 'TEST判定';
+          } else if (rowAutoTest && rowAutoTest.status === 'running') {
+            pillText = 'TESTING';
+          } else if (row.task) {
             var code = STATUS_CODE[row.task.status] || 'RUN';
             pillText =
               row.task.currentIteration > 0
@@ -1199,7 +1298,7 @@
             html.push('<span class="proj-tag mono">' + escapeHtml(row.projectLabel) + '</span>');
           }
           if (actionChip) {
-            html.push('<span class="action-chip mono">' + escapeHtml(actionChip) + '</span>');
+            html.push('<span class="' + actionChipCls + '">' + escapeHtml(actionChip) + '</span>');
           }
           if (subText) {
             html.push('<span>' + escapeHtml(subText) + '</span>');
@@ -1423,6 +1522,25 @@
       html.push('</div>');
 
       html.push('<div class="modal-body">');
+
+      var modalAgentHit = getOrcaAgentMap()[sid];
+      var modalAutoTest =
+        (tr && tr.autoTest) || (modalAgentHit && modalAgentHit.agent && modalAgentHit.agent.autoTest) || null;
+      var modalTesting = Boolean(state.testingSession[sid]);
+      html.push('<div class="detail-actions">');
+      html.push(
+        '<button type="button" class="action-btn" data-action="run-autotest" data-session-id="' +
+          escapeHtml(sid) +
+          '"' +
+          (modalTesting || !state.runner.connected ? ' disabled="disabled"' : '') +
+          '>' +
+          (modalTesting ? '自動テスト判定・実行中...' : '自動テスト判定・実行') +
+          '</button>'
+      );
+      html.push('</div>');
+      if (modalAutoTest) {
+        html.push(renderAutoTestBoxHtml(modalAutoTest));
+      }
 
       html.push('<div class="detail-section">');
       html.push('<div class="detail-label">返信・追加指示を送る</div>');
@@ -2196,6 +2314,43 @@
           state.checkedSteps[stepKey] = !state.checkedSteps[stepKey];
           renderBoard(true);
         }
+      } else if (action === 'run-autotest') {
+        var tSid = btn.getAttribute('data-session-id');
+        if (!tSid || state.testingSession[tSid]) return;
+        state.testingSession[tSid] = true;
+        renderAll(true);
+        apiRequest(
+          'POST',
+          '/api/orca/sessions/' + encodeURIComponent(tSid) + '/autotest',
+          { allowAutoReport: true },
+          function (err, res) {
+            state.testingSession[tSid] = false;
+            if (err) {
+              showToast(err.message, true);
+            } else if (res && res.autoTest) {
+              if (!state.transcriptCache[tSid]) {
+                state.transcriptCache[tSid] = { entries: [] };
+              }
+              state.transcriptCache[tSid].autoTest = res.autoTest;
+              if (res.overview) {
+                state.orcaOverview = res.overview;
+              }
+              if (res.autoTest.status === 'passed') {
+                showToast('自動テストに合格しました', false);
+              } else if (res.autoTest.status === 'bug_found') {
+                showToast(
+                  res.autoTest.reportedToOrca
+                    ? 'バグを検出し、Orcaへ自動報告しました'
+                    : '自動テストでバグを検出しました',
+                  true
+                );
+              } else {
+                showToast(res.autoTest.judgmentReason || '自動テスト対象外と判断されました', false);
+              }
+            }
+            renderAll(true);
+          }
+        );
       } else if (action === 'analyze-session') {
         var aSid = btn.getAttribute('data-session-id');
         if (!aSid || state.analyzingSession[aSid]) return;
