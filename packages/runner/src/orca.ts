@@ -504,14 +504,19 @@ export async function waitForAgentTurnComplete(params: {
   return { completed: false, cancelled: false, timedOut: true, sessionId, summary: null };
 }
 
+export interface OrcaBrowserProbe {
+  snapshot: string | null;
+  consoleErrors: string[];
+}
+
 /**
- * Best-effort headless browser snapshot via Orca's embedded browser so the local LLM
- * can inspect actual rendered UI controls and text against the specification.
+ * Best-effort headless browser snapshot + JS console error check via Orca's embedded browser
+ * so the local LLM can inspect actual rendered UI controls, text, and runtime errors.
  */
 export async function probeUrlWithOrcaBrowser(
   url: string,
   worktreeId?: string | null,
-): Promise<string | null> {
+): Promise<OrcaBrowserProbe | null> {
   const createArgs = ['tab', 'create', '--url', url];
   if (worktreeId) {
     createArgs.push('--worktree', `id:${worktreeId}`);
@@ -527,11 +532,28 @@ export async function probeUrlWithOrcaBrowser(
 
   try {
     await runOrcaJson(['wait', '--page', pageId, '--timeout', '3500'], 10_000);
-    const snap = await runProcess(ORCA_BIN, ['snapshot', '--page', pageId], { timeoutMs: 15_000 });
-    if (snap.exitCode === 0 && snap.stdout.trim()) {
-      return snap.stdout.trim().slice(0, 6000);
+    const snap = await runProcess(ORCA_BIN, ['snapshot', '--page', pageId], {
+      timeoutMs: 15_000,
+      env: CLEAN_ORCA_ENV_OVERRIDES,
+    });
+    const consoleRes = await runOrcaJson<{
+      entries?: Array<{ level?: string; type?: string; text?: string; message?: string }>;
+    }>(['console', '--page', pageId], 10_000).catch(() => ({ ok: false as const, result: undefined }));
+
+    const consoleErrors: string[] = [];
+    const entries = Array.isArray(consoleRes.result?.entries) ? consoleRes.result!.entries! : [];
+    for (const entry of entries) {
+      const lvl = String(entry.level ?? entry.type ?? '').toLowerCase();
+      if (lvl === 'error' || lvl === 'pageerror' || lvl === 'exception') {
+        const msg = String(entry.text ?? entry.message ?? '').trim();
+        if (msg) consoleErrors.push(msg.slice(0, 300));
+      }
+      if (consoleErrors.length >= 8) break;
     }
-    return null;
+
+    const snapshot = snap.exitCode === 0 && snap.stdout.trim() ? snap.stdout.trim().slice(0, 6000) : null;
+    if (!snapshot && consoleErrors.length === 0) return null;
+    return { snapshot, consoleErrors };
   } finally {
     await runOrcaJson(['tab', 'close', '--page', pageId], 8_000).catch(() => {
       // ignore close failures

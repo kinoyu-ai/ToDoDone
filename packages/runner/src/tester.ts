@@ -165,16 +165,26 @@ async function serveStaticAndProbe(
 
   try {
     const httpRes = await waitForHttp(url, 5000);
-    const snapshot = await probeUrlWithOrcaBrowser(url, worktreeId).catch(() => null);
+    const probe = await probeUrlWithOrcaBrowser(url, worktreeId).catch(() => null);
     const textPreview = httpRes ? stripHtmlToText(httpRes.body).slice(0, 1800) : '';
+    const errBlock =
+      probe && probe.consoleErrors.length > 0
+        ? `[ブラウザ コンソールエラー ${probe.consoleErrors.length}件]\n${probe.consoleErrors.map((e) => `- ${e}`).join('\n')}`
+        : '';
+    const combinedSnapshot = [errBlock, probe?.snapshot ?? (textPreview ? `[HTMLテキスト抜粋]\n${textPreview}` : '')]
+      .filter(Boolean)
+      .join('\n\n') || undefined;
     return {
       kind: 'static',
       url,
       httpStatus: httpRes?.status,
-      browserSnapshot: snapshot ?? (textPreview ? `[HTMLテキスト抜粋]\n${textPreview}` : undefined),
-      notes: snapshot
-        ? '静的ビルド/HTMLを一時配信し、Orca内蔵ブラウザで画面表示を確認しました。'
-        : '静的ビルド/HTMLを一時配信し、HTTP応答とHTML内容を確認しました。',
+      browserSnapshot: combinedSnapshot,
+      notes:
+        probe && probe.consoleErrors.length > 0
+          ? `静的ビルド/HTMLを配信しOrcaブラウザで確認しましたが、JSコンソールエラーが ${probe.consoleErrors.length} 件発生しました。`
+          : probe?.snapshot
+            ? '静的ビルド/HTMLを一時配信し、Orca内蔵ブラウザで画面表示・コンソールエラー0件を確認しました。'
+            : '静的ビルド/HTMLを一時配信し、HTTP応答とHTML内容を確認しました。',
     };
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -209,16 +219,26 @@ async function runWebServerProbe(
       };
     }
 
-    const snapshot = await probeUrlWithOrcaBrowser(url, worktreeId).catch(() => null);
+    const probe = await probeUrlWithOrcaBrowser(url, worktreeId).catch(() => null);
     const textPreview = stripHtmlToText(httpRes.body).slice(0, 1800);
+    const errBlock =
+      probe && probe.consoleErrors.length > 0
+        ? `[ブラウザ コンソールエラー ${probe.consoleErrors.length}件]\n${probe.consoleErrors.map((e) => `- ${e}`).join('\n')}`
+        : '';
+    const combinedSnapshot = [errBlock, probe?.snapshot ?? (textPreview ? `[HTMLテキスト抜粋]\n${textPreview}` : '')]
+      .filter(Boolean)
+      .join('\n\n') || undefined;
     return {
       kind: 'web',
       url,
       httpStatus: httpRes.status,
-      browserSnapshot: snapshot ?? (textPreview ? `[HTMLテキスト抜粋]\n${textPreview}` : undefined),
-      notes: snapshot
-        ? `アプリを起動し HTTP ${httpRes.status} とOrcaブラウザの画面要素を確認しました。`
-        : `アプリを起動し HTTP ${httpRes.status} の応答を確認しました。`,
+      browserSnapshot: combinedSnapshot,
+      notes:
+        probe && probe.consoleErrors.length > 0
+          ? `アプリを起動し HTTP ${httpRes.status} を確認しましたが、JSコンソールエラーが ${probe.consoleErrors.length} 件発生しました。`
+          : probe?.snapshot
+            ? `アプリを起動し HTTP ${httpRes.status} とOrcaブラウザの画面要素・コンソールエラー0件を確認しました。`
+            : `アプリを起動し HTTP ${httpRes.status} の応答を確認しました。`,
     };
   } finally {
     killProcessTree(child.pid);
@@ -343,6 +363,33 @@ function findPythonTestCommand(projectDir: string): { label: string; command: st
   return null;
 }
 
+function isRunnablePythonTestProject(projectDir: string, filesSummary: string[]): boolean {
+  const hasRootManifest =
+    fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
+    fs.existsSync(path.join(projectDir, 'pytest.ini')) ||
+    fs.existsSync(path.join(projectDir, 'setup.py')) ||
+    fs.existsSync(path.join(projectDir, 'requirements.txt'));
+  const hasRootTests =
+    fs.existsSync(path.join(projectDir, 'tests')) ||
+    filesSummary.some((f) => !f.includes('/') && (/^test_.*\.py$/i.test(f) || /_test\.py$/i.test(f)));
+  if (!hasRootManifest && !hasRootTests) return false;
+
+  // On Windows without a local .venv, skip native Linux CMake/CUDA repos (CMakeLists.txt + test.sh)
+  if (
+    process.platform === 'win32' &&
+    !findVenvPytestCommand(projectDir) &&
+    fs.existsSync(path.join(projectDir, 'CMakeLists.txt')) &&
+    fs.existsSync(path.join(projectDir, 'test.sh')) &&
+    !fs.existsSync(path.join(projectDir, 'tests'))
+  ) {
+    return false;
+  }
+
+  return filesSummary.some(
+    (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
+  );
+}
+
 export function inspectProjectTestability(projectDir: string): ProjectTestabilityInfo {
   if (!projectDir || !fs.existsSync(projectDir)) {
     return {
@@ -386,20 +433,10 @@ export function inspectProjectTestability(projectDir: string): ProjectTestabilit
           checks.push('npm test');
         }
       }
-    } else if (
-      fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
-      fs.existsSync(path.join(projectDir, 'pytest.ini')) ||
-      fs.existsSync(path.join(projectDir, 'requirements.txt')) ||
-      filesSummary.some((f) => f.endsWith('.py'))
-    ) {
+    } else if (isRunnablePythonTestProject(projectDir, filesSummary)) {
       detectedKind = detectedKind === 'unknown' ? 'python' : detectedKind;
-      const hasPyTests = filesSummary.some(
-        (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
-      );
-      if (hasPyTests) {
-        const pyRunner = findPythonTestCommand(projectDir);
-        if (pyRunner) checks.push(pyRunner.checkLabel);
-      }
+      const pyRunner = findPythonTestCommand(projectDir);
+      if (pyRunner) checks.push(pyRunner.checkLabel);
     } else if (fs.existsSync(path.join(projectDir, 'go.mod'))) {
       detectedKind = detectedKind === 'unknown' ? 'go' : detectedKind;
       if (findGoBinary()) checks.push('go test ./...');
@@ -488,21 +525,11 @@ export async function runAutomatedVerification(params: {
         await execAndRecord('test', 'npm test');
       }
     }
-  } else if (
-    fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
-    fs.existsSync(path.join(projectDir, 'pytest.ini')) ||
-    fs.existsSync(path.join(projectDir, 'requirements.txt')) ||
-    filesSummary.some((f) => f.endsWith('.py'))
-  ) {
+  } else if (isRunnablePythonTestProject(projectDir, filesSummary)) {
     detectedKind = detectedKind === 'unknown' ? 'python' : detectedKind;
-    const hasPyTests = filesSummary.some(
-      (f) => /(^|\/)test_.*\.py$/i.test(f) || /_test\.py$/i.test(f),
-    );
-    if (hasPyTests) {
-      const pyRunner = findPythonTestCommand(projectDir);
-      if (pyRunner) {
-        await execAndRecord(pyRunner.label, pyRunner.command);
-      }
+    const pyRunner = findPythonTestCommand(projectDir);
+    if (pyRunner) {
+      await execAndRecord(pyRunner.label, pyRunner.command);
     }
   } else if (fs.existsSync(path.join(projectDir, 'go.mod'))) {
     detectedKind = detectedKind === 'unknown' ? 'go' : detectedKind;
@@ -564,11 +591,16 @@ export async function runAutomatedVerification(params: {
     (f) => f !== 'SPEC.md' && f !== '.gitignore' && f !== '.tododone-verify.json',
   );
   const commandsAllPassed = commands.every((c) => c.passed);
+  const hasBrowserConsoleErrors = Boolean(
+    runtimeProbe.browserSnapshot?.includes('[ブラウザ コンソールエラー') ||
+      runtimeProbe.notes?.includes('JSコンソールエラーが'),
+  );
   const webProbeHealthy =
     runtimeProbe.kind === 'web' || runtimeProbe.kind === 'static'
       ? typeof runtimeProbe.httpStatus === 'number' &&
         runtimeProbe.httpStatus >= 200 &&
-        runtimeProbe.httpStatus < 400
+        runtimeProbe.httpStatus < 400 &&
+        !hasBrowserConsoleErrors
       : true;
   const hasAnyVerification = commands.length > 0 || runtimeProbe.kind !== 'none';
 
