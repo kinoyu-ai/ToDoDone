@@ -4,6 +4,7 @@ dist/
 .env
 .env.local
 .tododone-runner.json
+.tododone-runner*.log
 data/
 *.db
 *.db-shm
