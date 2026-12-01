@@ -755,7 +755,7 @@ export class RealtimeHub {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[hub] Auto-test LLM evaluation fallback for ${cleanId}: ${msg}`);
       evalResult = {
-        evaluation: normalizeAutoTestEvaluation({}, testReport),
+        evaluation: normalizeAutoTestEvaluation({ passed: testReport.overallPassed }, testReport),
         model: 'deterministic-fallback',
       };
     }

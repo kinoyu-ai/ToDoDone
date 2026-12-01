@@ -245,7 +245,7 @@ export async function evaluateAutoTestViaServer(
       { role: 'system', content: buildAutoTestBugReportSystemPrompt() },
       { role: 'user', content: buildAutoTestBugReportUserPrompt(input) },
     ],
-    180_000,
+    75_000,
   );
   const parsed = extractJsonObject<Partial<AutoTestEvaluation> & Record<string, unknown>>(content);
   const evaluation = normalizeAutoTestEvaluation(parsed, input.testReport);
