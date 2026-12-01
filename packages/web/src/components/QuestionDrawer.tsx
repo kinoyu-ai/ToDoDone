@@ -252,8 +252,8 @@ export function QuestionDrawer({
         </button>
       </div>
 
-      {/* Auto-Test Judgment / Verification / Bug Report Card */}
-      {autoTest && (
+      {/* Auto-Test Verification / Bug Report Card (always visible so user knows test state) */}
+      {autoTest ? (
         <div
           className="mt-3 rounded-xl border p-3 text-[13px]"
           style={
@@ -277,7 +277,7 @@ export function QuestionDrawer({
           }
         >
           <div className="flex flex-wrap items-center gap-2 font-semibold">
-            {autoTest.status === 'bug_found' ? (
+            {autoTest.status === 'bug_found' || autoTest.status === 'error' ? (
               <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
             ) : autoTest.status === 'passed' ? (
               <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--done)' }} />
@@ -287,14 +287,24 @@ export function QuestionDrawer({
             <span>
               {autoTest.status === 'bug_found'
                 ? `自動テストでバグ検出 (${autoTest.bugs.length}件)`
-                : autoTest.status === 'passed'
-                  ? '自動テスト合格'
-                  : autoTest.status === 'running'
-                    ? '自動テスト実行中...'
-                    : autoTest.status === 'judging'
-                      ? '自動テスト可否を判断中...'
-                      : '自動テスト判定: 対象外'}
+                : autoTest.status === 'error'
+                  ? '自動テストエラー'
+                  : autoTest.status === 'passed'
+                    ? '自動テスト合格'
+                    : autoTest.status === 'running'
+                      ? '自動テスト実行中...'
+                      : autoTest.status === 'judging'
+                        ? '自動テスト構成を確認中...'
+                        : '自動テスト: 対象外'}
             </span>
+            {autoTest.updatedAt && (
+              <span className="font-mono-data text-[11px] font-normal text-[var(--ink-3)]">
+                {new Date(autoTest.updatedAt).toLocaleTimeString('ja-JP', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            )}
             {autoTest.reportedToOrca && (
               <span className="font-mono-data rounded bg-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--bg-surface)]">
                 Orcaへ自動報告済
@@ -324,6 +334,11 @@ export function QuestionDrawer({
               ))}
             </ul>
           )}
+        </div>
+      ) : (
+        <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-[12.5px] text-[var(--ink-2)]">
+          <span className="font-semibold text-[var(--ink)]">自動テスト: 未実行</span>
+          <span className="ml-2">下の「自動テスト」ボタンから今すぐ実行できます。</span>
         </div>
       )}
 

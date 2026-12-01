@@ -643,6 +643,222 @@ html.theme-dark .action-chip.is-pass {
   color: #4ade80;
 }
 
+.action-chip.is-running {
+  background-color: #e0f2fe;
+  color: #0369a1;
+}
+
+html.theme-dark .action-chip.is-running {
+  background-color: #0c2334;
+  color: #38bdf8;
+}
+
+.action-chip.is-skip {
+  background-color: #eceff3;
+  color: #6b7280;
+}
+
+html.theme-dark .action-chip.is-skip {
+  background-color: #232a35;
+  color: #9ca3af;
+}
+
+.action-chip.is-pending {
+  background-color: #f3f4f6;
+  color: #4b5563;
+  border: 1px solid #d5d9e0;
+}
+
+html.theme-dark .action-chip.is-pending {
+  background-color: #1c222b;
+  color: #9ca3af;
+  border-color: #36404f;
+}
+
+.autotest-time {
+  display: inline-block;
+  margin-right: 6px;
+  color: #6b7280;
+  font-size: 11px;
+}
+
+html.theme-dark .autotest-time {
+  color: #8b95a5;
+}
+
+/* Global Auto-Test Status Strip (always visible above the fold on iPad) */
+.autotest-bar {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid #d5d9e0;
+  background-color: #ffffff;
+  color: #0b0d10;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+html.theme-dark .autotest-bar {
+  border-color: #2d3643;
+  background-color: #14181f;
+  color: #f4f5f7;
+}
+
+.autotest-bar.is-ready {
+  border-color: #bbf7d0;
+  background-color: #f2fdf6;
+}
+
+html.theme-dark .autotest-bar.is-ready {
+  border-color: #166534;
+  background-color: #0d2116;
+}
+
+.autotest-bar.is-running {
+  border-color: #7dd3fc;
+  background-color: #f0f9ff;
+}
+
+html.theme-dark .autotest-bar.is-running {
+  border-color: #075985;
+  background-color: #0c2334;
+}
+
+.autotest-bar.is-bug {
+  border-color: #fca5a5;
+  background-color: #fef2f2;
+}
+
+html.theme-dark .autotest-bar.is-bug {
+  border-color: #991b1b;
+  background-color: #2b1111;
+}
+
+.autotest-bar.is-off {
+  border-color: #fca5a5;
+  background-color: #fff5f5;
+}
+
+html.theme-dark .autotest-bar.is-off {
+  border-color: #7f1d1d;
+  background-color: #241212;
+}
+
+.autotest-bar-main {
+  -webkit-flex: 1;
+  flex: 1;
+  min-width: 0;
+}
+
+.autotest-bar-top {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.autotest-bar-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background-color: #16a34a;
+  vertical-align: middle;
+}
+
+.autotest-bar.is-running .autotest-bar-dot {
+  background-color: #0284c7;
+}
+
+.autotest-bar.is-bug .autotest-bar-dot,
+.autotest-bar.is-off .autotest-bar-dot {
+  background-color: #dc2626;
+}
+
+.autotest-bar-sub {
+  margin-top: 3px;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+html.theme-dark .autotest-bar-sub {
+  color: #a5aebc;
+}
+
+.autotest-bar-cta {
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
+  margin-left: 10px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid #d5d9e0;
+  background-color: #ffffff;
+  color: #374151;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+html.theme-dark .autotest-bar-cta {
+  border-color: #36404f;
+  background-color: #1c222b;
+  color: #e5e7eb;
+}
+
+.filter-pill.is-bug {
+  border-color: #fca5a5;
+  background-color: #fee2e2;
+  color: #b91c1c;
+}
+
+html.theme-dark .filter-pill.is-bug {
+  border-color: #991b1b;
+  background-color: #3b1111;
+  color: #fca5a5;
+}
+
+.filter-pill.is-testing {
+  border-color: #7dd3fc;
+  background-color: #e0f2fe;
+  color: #0369a1;
+}
+
+html.theme-dark .filter-pill.is-testing {
+  border-color: #075985;
+  background-color: #0c2334;
+  color: #38bdf8;
+}
+
+.row-retest-btn {
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
+  min-height: 36px;
+  margin-left: 6px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid #b8bfc9;
+  background-color: #ffffff;
+  color: #0b0d10;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+html.theme-dark .row-retest-btn {
+  border-color: #36404f;
+  background-color: #1c222b;
+  color: #f4f5f7;
+}
+
+.row-retest-btn[disabled] {
+  opacity: 0.45;
+}
+
 .autotest-box {
   margin: 10px 0 12px;
   padding: 10px 12px;

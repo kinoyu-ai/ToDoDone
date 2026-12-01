@@ -363,6 +363,85 @@ function findPythonTestCommand(projectDir: string): { label: string; command: st
   return null;
 }
 
+function findDotnetBinary(): string | null {
+  const extraDirs =
+    process.platform === 'win32'
+      ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'dotnet')]
+      : ['/usr/local/share/dotnet', '/usr/bin'];
+  return findExecutable(['dotnet'], extraDirs);
+}
+
+function findDotnetTestRunners(
+  projectDir: string,
+): Array<{ label: string; command: string; checkLabel: string }> {
+  const dotnetBin = findDotnetBinary();
+  if (!dotnetBin) return [];
+
+  // Look for *.sln at root or *Test*.csproj within depth 3
+  const testCsprojs: string[] = [];
+  const walkCsproj = (dir: string, relBase: string, depth: number) => {
+    if (depth > 3 || testCsprojs.length >= 6) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (IGNORED_DIRS.has(entry.name) || entry.name === 'bin' || entry.name === 'obj') continue;
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walkCsproj(path.join(dir, entry.name), rel, depth + 1);
+      } else if (/tests?\.csproj$/i.test(entry.name)) {
+        testCsprojs.push(rel);
+      }
+    }
+  };
+  walkCsproj(projectDir, '', 0);
+
+  if (testCsprojs.length === 0) return [];
+
+  const exeRunners: Array<{ label: string; command: string; checkLabel: string }> = [];
+  let hasStandardSdkTest = false;
+
+  for (const rel of testCsprojs) {
+    try {
+      const xml = fs.readFileSync(path.join(projectDir, rel), 'utf8');
+      // Skip GUI test projects (WinForms / WPF) that require an interactive desktop
+      if (/<UseWindowsForms>\s*true\s*<\/UseWindowsForms>/i.test(xml) || /<UseWPF>\s*true\s*<\/UseWPF>/i.test(xml)) {
+        continue;
+      }
+      const isExeRunner =
+        /<OutputType>\s*Exe\s*<\/OutputType>/i.test(xml) &&
+        !/Microsoft\.NET\.Test\.Sdk/i.test(xml);
+      if (isExeRunner) {
+        const shortName = path.basename(rel, '.csproj');
+        exeRunners.push({
+          label: `dotnet (${shortName})`,
+          command: `"${dotnetBin}" run --project "${rel}"`,
+          checkLabel: `dotnet run (${shortName})`,
+        });
+      } else {
+        hasStandardSdkTest = true;
+      }
+    } catch {
+      // ignore unreadable csproj
+    }
+  }
+
+  if (exeRunners.length > 0) return exeRunners.slice(0, 2);
+  if (hasStandardSdkTest) {
+    return [
+      {
+        label: 'dotnet test',
+        command: `"${dotnetBin}" test --nologo --verbosity minimal`,
+        checkLabel: 'dotnet test',
+      },
+    ];
+  }
+  return [];
+}
+
 function isRunnablePythonTestProject(projectDir: string, filesSummary: string[]): boolean {
   const hasRootManifest =
     fs.existsSync(path.join(projectDir, 'pyproject.toml')) ||
@@ -424,14 +503,18 @@ export function inspectProjectTestability(projectDir: string): ProjectTestabilit
   if (verifyConfig?.startCommand && verifyConfig?.url) checks.push(`web: ${verifyConfig.url}`);
   if (verifyConfig?.cliCommand) checks.push(`cli: ${verifyConfig.cliCommand}`);
 
+  const hasNodeScripts = Boolean(
+    pkg &&
+      findNpmBinary() &&
+      (pkg.scripts?.build || (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified'))),
+  );
+
   if (checks.length === 0) {
-    if (pkg) {
+    if (hasNodeScripts && pkg) {
       detectedKind = detectedKind === 'unknown' ? 'node' : detectedKind;
-      if (findNpmBinary()) {
-        if (pkg.scripts?.build) checks.push('npm run build');
-        if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
-          checks.push('npm test');
-        }
+      if (pkg.scripts?.build) checks.push('npm run build');
+      if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
+        checks.push('npm test');
       }
     } else if (isRunnablePythonTestProject(projectDir, filesSummary)) {
       detectedKind = detectedKind === 'unknown' ? 'python' : detectedKind;
@@ -443,6 +526,12 @@ export function inspectProjectTestability(projectDir: string): ProjectTestabilit
     } else if (fs.existsSync(path.join(projectDir, 'Cargo.toml'))) {
       detectedKind = detectedKind === 'unknown' ? 'rust' : detectedKind;
       if (findCargoToolchain(projectDir)) checks.push('cargo test');
+    } else {
+      const dotnetRunners = findDotnetTestRunners(projectDir);
+      if (dotnetRunners.length > 0) {
+        detectedKind = detectedKind === 'unknown' ? 'dotnet' : detectedKind;
+        for (const r of dotnetRunners) checks.push(r.checkLabel);
+      }
     }
   }
 
@@ -495,14 +584,20 @@ export async function runAutomatedVerification(params: {
 
   let detectedKind = verifyConfig?.kind ?? 'unknown';
 
+  const hasNodeScripts = Boolean(
+    pkg &&
+      findNpmBinary() &&
+      (pkg.scripts?.build || (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified'))),
+  );
+
   // 1. Optional dependency install
   if (verifyConfig?.installCommand) {
     await execAndRecord('install', verifyConfig.installCommand);
-  } else if (pkg && !fs.existsSync(path.join(projectDir, 'node_modules'))) {
+  } else if (hasNodeScripts && pkg && !fs.existsSync(path.join(projectDir, 'node_modules'))) {
     const hasDeps =
       Object.keys(pkg.dependencies ?? {}).length > 0 ||
       Object.keys(pkg.devDependencies ?? {}).length > 0;
-    if (hasDeps && findNpmBinary()) {
+    if (hasDeps) {
       await execAndRecord('npm install', 'npm install --no-audit --no-fund');
     }
   }
@@ -515,15 +610,13 @@ export async function runAutomatedVerification(params: {
     if (verifyConfig.testCommand) {
       await execAndRecord('test', verifyConfig.testCommand);
     }
-  } else if (pkg) {
+  } else if (hasNodeScripts && pkg) {
     detectedKind = detectedKind === 'unknown' ? 'node' : detectedKind;
-    if (findNpmBinary()) {
-      if (pkg.scripts?.build) {
-        await execAndRecord('build', 'npm run build');
-      }
-      if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
-        await execAndRecord('test', 'npm test');
-      }
+    if (pkg.scripts?.build) {
+      await execAndRecord('build', 'npm run build');
+    }
+    if (pkg.scripts?.test && !pkg.scripts.test.includes('no test specified')) {
+      await execAndRecord('test', 'npm test');
     }
   } else if (isRunnablePythonTestProject(projectDir, filesSummary)) {
     detectedKind = detectedKind === 'unknown' ? 'python' : detectedKind;
@@ -542,6 +635,14 @@ export async function runAutomatedVerification(params: {
     const cargo = findCargoToolchain(projectDir);
     if (cargo) {
       await execAndRecord('cargo test', `"${cargo.cargoBin}" test`, cargo.env);
+    }
+  } else {
+    const dotnetRunners = findDotnetTestRunners(projectDir);
+    if (dotnetRunners.length > 0) {
+      detectedKind = detectedKind === 'unknown' ? 'dotnet' : detectedKind;
+      for (const r of dotnetRunners) {
+        await execAndRecord(r.label, r.command);
+      }
     }
   }
 

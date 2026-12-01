@@ -585,6 +585,96 @@
       }
     }
 
+    var allTestRows = [];
+    var testSummary = {
+      testing: 0,
+      bug: 0,
+      passed: 0,
+      error: 0,
+      skipped: 0,
+      untested: 0,
+      total: 0,
+      runningProject: '',
+      runningSummary: '',
+      latestProject: '',
+      latestStatus: '',
+      latestTimeMs: 0,
+      latestTimeStr: ''
+    };
+
+    for (i = 0; i < projects.length; i++) {
+      var tp = projects[i];
+      if (tp.name === '~') continue;
+      var twts = tp.worktrees || [];
+      for (j = 0; j < twts.length; j++) {
+        var twt = twts[j];
+        var tagents = twt.agents || [];
+        for (k = 0; k < tagents.length; k++) {
+          var tag = tagents[k];
+          var tat = tag.autoTest || null;
+          var tStatus = tat ? tat.status : null;
+          var tRank = 5;
+          if (tStatus === 'running' || tStatus === 'judging') {
+            testSummary.testing++;
+            if (!testSummary.runningProject) {
+              testSummary.runningProject = tp.name;
+              testSummary.runningSummary = (tat && tat.summary) || '自動テスト実行中...';
+            }
+            tRank = 0;
+          } else if (tStatus === 'bug_found') {
+            testSummary.bug++;
+            tRank = 1;
+          } else if (tStatus === 'error') {
+            testSummary.error++;
+            tRank = 2;
+          } else if (tStatus === 'passed') {
+            testSummary.passed++;
+            tRank = 3;
+          } else if (tStatus === 'skipped') {
+            testSummary.skipped++;
+            tRank = 5;
+          } else {
+            testSummary.untested++;
+            tRank = 4;
+          }
+          testSummary.total++;
+
+          if (tat && tat.updatedAt && (tStatus === 'passed' || tStatus === 'bug_found' || tStatus === 'error')) {
+            var tMs = parseMs(tat.updatedAt);
+            if (tMs > testSummary.latestTimeMs) {
+              testSummary.latestTimeMs = tMs;
+              testSummary.latestProject = tp.name;
+              testSummary.latestStatus = tStatus;
+              testSummary.latestTimeStr = formatTimeShort(tat.updatedAt);
+            }
+          }
+
+          allTestRows.push({
+            key: 'orca:' + tag.orcaSessionId,
+            priority: tRank,
+            updatedAtMs: (tat && tat.updatedAt ? parseMs(tat.updatedAt) : 0) || tag.updatedAt || twt.lastActivityAt || 0,
+            kind: 'orca_live',
+            task: null,
+            project: tp,
+            worktree: twt,
+            agent: tag,
+            hasQuestion: Boolean(tag.needsAttention || tStatus === 'bug_found'),
+            isActive: tag.state === 'working' || tStatus === 'running' || tStatus === 'judging',
+            isDone: tStatus === 'passed',
+            isFreshDone: tStatus === 'passed',
+            questionSessionId: tag.orcaSessionId,
+            questionReplyTarget: tag.replyTarget || null,
+            projectLabel: tp.name
+          });
+        }
+      }
+    }
+
+    allTestRows.sort(function (a, b) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+
     rows.sort(function (a, b) {
       if (a.priority !== b.priority) return a.priority - b.priority;
       return b.updatedAtMs - a.updatedAtMs;
@@ -595,6 +685,7 @@
       all: rows.length,
       question: inbox.length,
       active: 0,
+      tests: testSummary.testing + testSummary.bug + testSummary.error + testSummary.passed,
       done: 0
     };
     for (i = 0; i < rows.length; i++) {
@@ -604,9 +695,10 @@
     }
 
     var q = trimStr(state.search).toLowerCase();
+    var sourceRows = state.filter === 'tests' ? allTestRows : rows;
     var filtered = [];
-    for (i = 0; i < rows.length; i++) {
-      var r = rows[i];
+    for (i = 0; i < sourceRows.length; i++) {
+      var r = sourceRows[i];
       if (state.filter === 'question' && !r.hasQuestion) continue;
       if (state.filter === 'active' && !r.isActive) continue;
       if (state.filter === 'done' && !r.isDone) continue;
@@ -616,7 +708,8 @@
           r.task ? r.task.memo : '',
           r.projectLabel || '',
           r.agent ? r.agent.title : '',
-          r.agent ? r.agent.lastAssistantMessage : ''
+          r.agent ? r.agent.lastAssistantMessage : '',
+          r.agent && r.agent.autoTest ? r.agent.autoTest.summary || '' : ''
         ]
           .join(' ')
           .toLowerCase();
@@ -648,8 +741,9 @@
 
     return {
       rows: filtered,
-      allRows: rows,
+      allRows: rows.concat(allTestRows),
       counts: counts,
+      testSummary: testSummary,
       idleProjects: idleProjects,
       inbox: inbox
     };
@@ -800,30 +894,93 @@
     return fromCached || fromAgent || null;
   }
 
+  function formatTimeShort(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var hh = d.getHours();
+    var mm = d.getMinutes();
+    return (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+  }
+
+  function renderAutoTestChipHtml(autoTest, agentState) {
+    if (autoTest) {
+      if (autoTest.status === 'running' || autoTest.status === 'judging') {
+        return '<span class="action-chip is-running mono">テスト中…</span>';
+      }
+      if (autoTest.status === 'bug_found') {
+        var bCount = (autoTest.bugs && autoTest.bugs.length) || 1;
+        return (
+          '<span class="action-chip is-bug mono">' +
+          (autoTest.reportedToOrca ? 'バグ ' + bCount + '件 · 報告済' : 'バグ ' + bCount + '件') +
+          '</span>'
+        );
+      }
+      if (autoTest.status === 'passed') {
+        return '<span class="action-chip is-pass mono">テスト合格</span>';
+      }
+      if (autoTest.status === 'error') {
+        return '<span class="action-chip is-bug mono">テストエラー</span>';
+      }
+      if (autoTest.status === 'skipped') {
+        return '<span class="action-chip is-skip mono">テスト対象外</span>';
+      }
+    }
+    if (agentState && agentState !== 'working') {
+      return '<span class="action-chip is-pending mono">未テスト</span>';
+    }
+    return '';
+  }
+
+  function pickProjectAutoTest(proj) {
+    var wts = (proj && proj.worktrees) || [];
+    var best = null;
+    for (var wi = 0; wi < wts.length; wi++) {
+      var ags = wts[wi].agents || [];
+      for (var ai = 0; ai < ags.length; ai++) {
+        if (ags[ai].autoTest) {
+          var st = ags[ai].autoTest.status;
+          if (st === 'running' || st === 'judging' || st === 'bug_found') return ags[ai].autoTest;
+          if (!best || st === 'passed') best = ags[ai].autoTest;
+        }
+      }
+    }
+    return best;
+  }
+
   function renderAutoTestBoxHtml(autoTest) {
-    if (!autoTest) return '';
+    if (!autoTest) {
+      return (
+        '<div class="autotest-box">' +
+        '<div class="autotest-head">自動テスト: 未実行</div>' +
+        '<div>下の「自動テスト」ボタンから今すぐテストを実行できます。</div>' +
+        '</div>'
+      );
+    }
     var boxCls = 'autotest-box';
-    var headText = '自動テスト判定: 対象外';
+    var headText = '自動テスト: 対象外';
     if (autoTest.status === 'bug_found') {
       boxCls += ' is-bug';
       headText = '自動テスト: バグ検出 (' + ((autoTest.bugs && autoTest.bugs.length) || 1) + '件)';
     } else if (autoTest.status === 'error') {
       boxCls += ' is-bug';
-      headText = '自動テストエラー';
+      headText = '自動テスト: エラー';
     } else if (autoTest.status === 'passed') {
       boxCls += ' is-pass';
       headText = '自動テスト: 合格';
     } else if (autoTest.status === 'running') {
       headText = '自動テスト実行中...';
     } else if (autoTest.status === 'judging') {
-      headText = '自動テスト可否を判断中...';
+      headText = '自動テスト構成を確認中...';
     }
+    var timeStr = formatTimeShort(autoTest.updatedAt);
 
     var h = [];
     h.push('<div class="' + boxCls + '">');
     h.push(
       '<div class="autotest-head">' +
         escapeHtml(headText) +
+        (timeStr ? ' <span class="autotest-time mono">' + escapeHtml(timeStr) + '</span>' : '') +
         (autoTest.reportedToOrca ? ' <span class="llm-tag mono">Orcaへ自動報告済</span>' : '') +
         '</div>'
     );
@@ -955,7 +1112,7 @@
 
     var drawerAutoTest =
       (cached && cached.autoTest) || (row.agent && row.agent.autoTest) || null;
-    if (drawerAutoTest) {
+    if (sessionId) {
       html.push(renderAutoTestBoxHtml(drawerAutoTest));
     }
 
@@ -1108,6 +1265,66 @@
       html.push('</div>');
     }
 
+    // 1.5 Global Auto-Test Status Strip (always visible above the fold on iPad)
+    var ts = data.testSummary;
+    var barCls = 'autotest-bar';
+    var barTitle = '';
+    var barSub = '';
+    if (!state.runner.connected) {
+      barCls += ' is-off';
+      barTitle = '自動テスト停止中（TUF01 ランナー未接続）';
+      barSub = 'TUF01 側ランナーが接続されると確認なしで自動テストを再開します';
+    } else if (ts.testing > 0) {
+      barCls += ' is-running';
+      barTitle = '自動テスト実行中: ' + ts.runningProject;
+      barSub =
+        truncate(ts.runningSummary, 56) +
+        ' · 合格 ' +
+        ts.passed +
+        (ts.bug > 0 ? ' · バグ ' + ts.bug : '') +
+        ' · 対象外 ' +
+        ts.skipped;
+    } else if (ts.bug > 0 || ts.error > 0) {
+      barCls += ' is-bug';
+      barTitle = '自動テストで不具合検出（バグ ' + ts.bug + '件' + (ts.error > 0 ? ' / エラー ' + ts.error + '件' : '') + '）';
+      barSub =
+        '合格 ' +
+        ts.passed +
+        ' · 対象外 ' +
+        ts.skipped +
+        (ts.latestProject ? ' · 最新: ' + ts.latestProject + ' ' + ts.latestTimeStr : '');
+    } else {
+      barCls += ' is-ready';
+      barTitle = '自動テスト稼働中 · 合格 ' + ts.passed + '件';
+      var parts = ['対象外 ' + ts.skipped + '件'];
+      if (ts.untested > 0) parts.push('待機 ' + ts.untested + '件');
+      if (ts.latestProject) {
+        parts.push('最新: ' + ts.latestProject + ' 合格' + (ts.latestTimeStr ? ' (' + ts.latestTimeStr + ')' : ''));
+      }
+      barSub = parts.join(' · ');
+    }
+    html.push(
+      '<button type="button" class="' +
+        barCls +
+        '" data-action="set-filter" data-filter="' +
+        (state.filter === 'tests' ? 'all' : 'tests') +
+        '">'
+    );
+    html.push('<span class="autotest-bar-main">');
+    html.push(
+      '<span class="autotest-bar-top"><span class="autotest-bar-dot"></span>' +
+        escapeHtml(barTitle) +
+        '</span>'
+    );
+    html.push('<div class="autotest-bar-sub">' + escapeHtml(barSub) + '</div>');
+    html.push('</span>');
+    html.push(
+      '<span class="autotest-bar-cta">' +
+        (state.filter === 'tests' ? 'ボードへ' : '状況を見る ▸') +
+        '</span>'
+    );
+    html.push('</button>');
+
     // 2. Filter Bar
     html.push('<div class="filter-bar">');
     html.push('<div class="filter-pills">');
@@ -1115,6 +1332,13 @@
       { id: 'all', label: 'すべて', count: data.counts.all },
       { id: 'question', label: '? 要対応', count: data.counts.question, alert: data.counts.question > 0 },
       { id: 'active', label: '進行中', count: data.counts.active },
+      {
+        id: 'tests',
+        label: ts.bug > 0 ? 'テスト BUG' : 'テスト',
+        count: ts.bug > 0 ? ts.bug : ts.total,
+        isBug: ts.bug > 0,
+        isTesting: ts.testing > 0
+      },
       { id: 'done', label: 'Done', count: data.counts.done }
     ];
     for (i = 0; i < filters.length; i++) {
@@ -1124,6 +1348,10 @@
         cls += ' is-active';
       } else if (f.alert) {
         cls += ' is-alert';
+      } else if (f.isBug) {
+        cls += ' is-bug';
+      } else if (f.isTesting) {
+        cls += ' is-testing';
       }
       html.push(
         '<button type="button" class="' +
@@ -1168,8 +1396,10 @@
       for (i = 0; i < data.rows.length; i++) {
         var row = data.rows[i];
         var isExpanded = state.expandedQuestionKey === row.key;
+        var isTestsView = state.filter === 'tests';
         var cardCls = 'row-card';
-        if (row.hasQuestion) cardCls += ' is-question';
+        if (row.hasQuestion && !isTestsView) cardCls += ' is-question';
+        else if (row.agent && row.agent.autoTest && row.agent.autoTest.status === 'bug_found') cardCls += ' is-question';
         else if (row.isFreshDone) cardCls += ' is-fresh-done';
 
         var title = row.task
@@ -1183,18 +1413,9 @@
         var isDeviceAction = Boolean(
           row.hasQuestion && humanAction && humanAction.needsHumanAction && humanAction.kind === 'device_action'
         );
-        var actionChipCls = 'action-chip mono';
-        var actionChip = '';
-        if (rowAutoTest && rowAutoTest.status === 'bug_found') {
-          actionChipCls += ' is-bug';
-          actionChip = rowAutoTest.reportedToOrca
-            ? 'BUG ' + ((rowAutoTest.bugs && rowAutoTest.bugs.length) || 1) + '件 · Orca報告済'
-            : 'BUG ' + ((rowAutoTest.bugs && rowAutoTest.bugs.length) || 1) + '件';
-        } else if (rowAutoTest && rowAutoTest.status === 'passed') {
-          actionChipCls += ' is-pass';
-          actionChip = 'TEST PASS';
-        } else if (row.hasQuestion && humanAction && humanAction.needsHumanAction) {
-          actionChip =
+        var humanChipHtml = '';
+        if (row.hasQuestion && humanAction && humanAction.needsHumanAction && !isTestsView) {
+          var humanLabel =
             humanAction.kind === 'device_action'
               ? 'PC・操作'
               : humanAction.kind === 'approval'
@@ -1202,17 +1423,36 @@
                 : humanAction.kind === 'review'
                   ? '確認'
                   : '質問';
+          humanChipHtml = '<span class="action-chip mono">' + escapeHtml(humanLabel) + '</span>';
         }
+        var testChipHtml = row.agent ? renderAutoTestChipHtml(rowAutoTest, row.agent.state) : '';
+        var testCmdChipHtml = '';
+        if (rowAutoTest && rowAutoTest.commandSummary && rowAutoTest.commandSummary.length > 0) {
+          testCmdChipHtml =
+            '<span class="proj-tag mono">' + escapeHtml(rowAutoTest.commandSummary[0]) + '</span>';
+        }
+        var testTimeHtml =
+          rowAutoTest && rowAutoTest.updatedAt
+            ? '<span class="autotest-time mono">' + escapeHtml(formatTimeShort(rowAutoTest.updatedAt)) + '</span>'
+            : '';
 
         var subText = '';
-        if (rowAutoTest && rowAutoTest.status === 'judging') {
-          subText = '自動テスト可能かローカルLLMが判断中...';
+        if (isTestsView) {
+          if (rowAutoTest) {
+            subText = truncate(rowAutoTest.summary || rowAutoTest.judgmentReason || '', 110);
+          } else if (row.agent && row.agent.state === 'working') {
+            subText = 'Orca 作業中（返答が返ると確認なしで自動テストを実行します）';
+          } else {
+            subText = '自動テスト待機中（右のボタンから今すぐ実行できます）';
+          }
+        } else if (rowAutoTest && rowAutoTest.status === 'judging') {
+          subText = '自動テスト構成を確認中...';
         } else if (rowAutoTest && rowAutoTest.status === 'running') {
           subText = rowAutoTest.summary || '自動テストを実行中...';
         } else if (rowAutoTest && rowAutoTest.status === 'bug_found') {
           subText = truncate(rowAutoTest.summary, 92);
         } else if (rowAutoTest && rowAutoTest.status === 'passed' && !row.hasQuestion) {
-          subText = '自動テスト合格: ' + truncate(rowAutoTest.summary, 80);
+          subText = truncate(rowAutoTest.summary, 90);
         } else if (row.hasQuestion && humanAction && humanAction.needsHumanAction) {
           subText =
             humanAction.steps && humanAction.steps.length > 0
@@ -1237,7 +1477,20 @@
         var pillCls = 'status-pill mono';
         var pillText = 'MEMO';
 
-        if (row.hasQuestion) {
+        if (isTestsView) {
+          if (rowAutoTest && (rowAutoTest.status === 'bug_found' || rowAutoTest.status === 'error')) {
+            iconCls += ' is-error';
+            iconText = '!';
+          } else if (rowAutoTest && rowAutoTest.status === 'passed') {
+            iconCls += ' is-done';
+            iconText = '✓';
+          } else if (rowAutoTest && (rowAutoTest.status === 'running' || rowAutoTest.status === 'judging')) {
+            iconCls += ' is-active';
+            iconText = '…';
+          } else {
+            iconText = '–';
+          }
+        } else if (row.hasQuestion) {
           iconCls += ' is-question';
           iconText = isDeviceAction ? '⚡' : '?';
         } else if (row.isDone) {
@@ -1278,7 +1531,7 @@
           '<button type="button" class="' +
             iconCls +
             '" data-action="' +
-            (row.hasQuestion ? 'toggle-question' : 'open-row-detail') +
+            (row.hasQuestion && !isTestsView ? 'toggle-question' : 'open-row-detail') +
             '" data-key="' +
             escapeHtml(row.key) +
             '">' +
@@ -1292,13 +1545,22 @@
             '">'
         );
         html.push('<div class="row-title">' + escapeHtml(title) + '</div>');
-        if (row.projectLabel || actionChip || subText) {
+        if (row.projectLabel || humanChipHtml || testChipHtml || subText) {
           html.push('<div class="row-meta">');
           if (row.projectLabel) {
             html.push('<span class="proj-tag mono">' + escapeHtml(row.projectLabel) + '</span>');
           }
-          if (actionChip) {
-            html.push('<span class="' + actionChipCls + '">' + escapeHtml(actionChip) + '</span>');
+          if (humanChipHtml) {
+            html.push(humanChipHtml);
+          }
+          if (testChipHtml) {
+            html.push(testChipHtml);
+          }
+          if (testCmdChipHtml) {
+            html.push(testCmdChipHtml);
+          }
+          if (testTimeHtml) {
+            html.push(testTimeHtml);
           }
           if (subText) {
             html.push('<span>' + escapeHtml(subText) + '</span>');
@@ -1307,7 +1569,21 @@
         }
         html.push('</button>');
 
-        if (row.hasQuestion) {
+        if (isTestsView && row.questionSessionId) {
+          var rowTesting = Boolean(
+            state.testingSession[row.questionSessionId] ||
+              (rowAutoTest && (rowAutoTest.status === 'running' || rowAutoTest.status === 'judging'))
+          );
+          html.push(
+            '<button type="button" class="row-retest-btn" data-action="run-autotest" data-session-id="' +
+              escapeHtml(row.questionSessionId) +
+              '"' +
+              (rowTesting || !state.runner.connected ? ' disabled="disabled"' : '') +
+              '>' +
+              (rowTesting ? '実行中…' : rowAutoTest ? '再テスト' : 'テスト実行') +
+              '</button>'
+          );
+        } else if (row.hasQuestion) {
           html.push('<div class="row-actions">');
           html.push(
             '<button type="button" class="row-action-btn" data-action="toggle-question" data-key="' +
@@ -1330,7 +1606,7 @@
 
         html.push('</div>');
 
-        if (row.hasQuestion && isExpanded) {
+        if (row.hasQuestion && !isTestsView && isExpanded) {
           html.push(renderQuestionDrawerHtml(row));
         }
         html.push('</div>');
@@ -1354,13 +1630,19 @@
         html.push('<div class="idle-list">');
         for (i = 0; i < data.idleProjects.length; i++) {
           var ip = data.idleProjects[i];
+          var ipTest = pickProjectAutoTest(ip);
           html.push(
             '<button type="button" class="idle-item" data-action="open-project" data-repo-id="' +
               escapeHtml(ip.repoId) +
               '">'
           );
           html.push('<div>');
-          html.push('<div class="idle-name">' + escapeHtml(ip.name) + '</div>');
+          html.push(
+            '<div class="idle-name">' +
+              escapeHtml(ip.name) +
+              (ipTest ? ' ' + renderAutoTestChipHtml(ipTest, 'done') : '') +
+              '</div>'
+          );
           if (ip.description) {
             html.push('<div class="idle-desc">' + escapeHtml(truncate(ip.description, 88)) + '</div>');
           }
@@ -1538,9 +1820,7 @@
           '</button>'
       );
       html.push('</div>');
-      if (modalAutoTest) {
-        html.push(renderAutoTestBoxHtml(modalAutoTest));
-      }
+      html.push(renderAutoTestBoxHtml(modalAutoTest));
 
       html.push('<div class="detail-section">');
       html.push('<div class="detail-label">返信・追加指示を送る</div>');

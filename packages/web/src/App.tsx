@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
+  FlaskConical,
   FolderGit2,
   Loader2,
   MonitorSmartphone,
@@ -20,6 +22,7 @@ import {
   DEFAULT_SETTINGS,
   EMPTY_ORCA_OVERVIEW,
   type AppSettings,
+  type AutoTestResult,
   type CreateTaskInput,
   type OrcaAgentSummary,
   type OrcaOverview,
@@ -38,8 +41,78 @@ import { SettingsDrawer } from './components/SettingsDrawer';
 import { TaskDetail } from './components/TaskDetail';
 import { STATUS_META, formatRelativeTime } from './statusMeta';
 
-type BoardFilter = 'all' | 'question' | 'active' | 'done';
+type BoardFilter = 'all' | 'question' | 'active' | 'tests' | 'done';
 type ThemeMode = 'light' | 'dark';
+
+function formatTimeShort(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function pickProjectAutoTest(proj: OrcaProjectSummary): AutoTestResult | null {
+  let best: AutoTestResult | null = null;
+  for (const wt of proj.worktrees) {
+    for (const ag of wt.agents) {
+      if (!ag.autoTest) continue;
+      const st = ag.autoTest.status;
+      if (st === 'running' || st === 'judging' || st === 'bug_found') return ag.autoTest;
+      if (!best || st === 'passed') best = ag.autoTest;
+    }
+  }
+  return best;
+}
+
+function getAutoTestChipMeta(
+  autoTest: AutoTestResult | null | undefined,
+  agentState?: string | null,
+): { label: string; style: React.CSSProperties } | null {
+  if (autoTest) {
+    if (autoTest.status === 'running' || autoTest.status === 'judging') {
+      return {
+        label: 'テスト中…',
+        style: { backgroundColor: 'var(--live-bg)', color: 'var(--live)' },
+      };
+    }
+    if (autoTest.status === 'bug_found') {
+      const count = autoTest.bugs.length || 1;
+      return {
+        label: autoTest.reportedToOrca ? `バグ ${count}件 · 報告済` : `バグ ${count}件`,
+        style: { backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' },
+      };
+    }
+    if (autoTest.status === 'passed') {
+      return {
+        label: 'テスト合格',
+        style: { backgroundColor: 'var(--done-bg)', color: 'var(--done)' },
+      };
+    }
+    if (autoTest.status === 'error') {
+      return {
+        label: 'テストエラー',
+        style: { backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' },
+      };
+    }
+    if (autoTest.status === 'skipped') {
+      return {
+        label: 'テスト対象外',
+        style: { backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-3)' },
+      };
+    }
+  }
+  if (agentState && agentState !== 'working') {
+    return {
+      label: '未テスト',
+      style: {
+        backgroundColor: 'var(--bg-subtle)',
+        color: 'var(--ink-2)',
+        border: '1px solid var(--border)',
+      },
+    };
+  }
+  return null;
+}
 
 type SheetTarget =
   | { kind: 'task'; taskId: string }
@@ -111,6 +184,7 @@ export function App() {
   const [acknowledgedDoneIds, setAcknowledgedDoneIds] = useState<Record<string, boolean>>({});
   const [inboxDrafts, setInboxDrafts] = useState<Record<string, string>>({});
   const [sendingInboxId, setSendingInboxId] = useState<string | null>(null);
+  const [testingSessions, setTestingSessions] = useState<Record<string, boolean>>({});
 
   const [refreshingOrca, setRefreshingOrca] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -308,7 +382,7 @@ export function App() {
   // - All todoo memos
   // - Plus any Orca session that is currently working or asking a question (`?`) and not already represented by a task
   // - Remaining idle Orca projects sit quietly in the collapsible section at the bottom
-  const { boardRows, idleProjects, counts } = useMemo(() => {
+  const { boardRows, idleProjects, counts, testSummary } = useMemo(() => {
     const taskSessionIds = new Set(tasks.map((t) => t.orcaSessionId).filter((s): s is string => Boolean(s)));
     const rows: BoardRowItem[] = [];
     const now = Date.now();
@@ -382,6 +456,94 @@ export function App() {
       }
     }
 
+    const allTestRows: BoardRowItem[] = [];
+    const testSummary = {
+      testing: 0,
+      bug: 0,
+      passed: 0,
+      error: 0,
+      skipped: 0,
+      untested: 0,
+      total: 0,
+      runningProject: '',
+      runningSummary: '',
+      latestProject: '',
+      latestStatus: '',
+      latestTimeMs: 0,
+      latestTimeStr: '',
+    };
+
+    for (const proj of orcaOverview.projects) {
+      if (proj.name === '~') continue;
+      for (const wt of proj.worktrees) {
+        for (const agent of wt.agents) {
+          const at = agent.autoTest ?? null;
+          const st = at?.status ?? null;
+          let rank = 5;
+          if (st === 'running' || st === 'judging') {
+            testSummary.testing += 1;
+            if (!testSummary.runningProject) {
+              testSummary.runningProject = proj.name;
+              testSummary.runningSummary = at?.summary || '自動テスト実行中...';
+            }
+            rank = 0;
+          } else if (st === 'bug_found') {
+            testSummary.bug += 1;
+            rank = 1;
+          } else if (st === 'error') {
+            testSummary.error += 1;
+            rank = 2;
+          } else if (st === 'passed') {
+            testSummary.passed += 1;
+            rank = 3;
+          } else if (st === 'skipped') {
+            testSummary.skipped += 1;
+            rank = 5;
+          } else {
+            testSummary.untested += 1;
+            rank = 4;
+          }
+          testSummary.total += 1;
+
+          if (at?.updatedAt && (st === 'passed' || st === 'bug_found' || st === 'error')) {
+            const ms = Date.parse(at.updatedAt) || 0;
+            if (ms > testSummary.latestTimeMs) {
+              testSummary.latestTimeMs = ms;
+              testSummary.latestProject = proj.name;
+              testSummary.latestStatus = st;
+              testSummary.latestTimeStr = formatTimeShort(at.updatedAt);
+            }
+          }
+
+          allTestRows.push({
+            key: `orca:${agent.orcaSessionId}`,
+            priority: rank,
+            updatedAtMs:
+              (at?.updatedAt ? Date.parse(at.updatedAt) || 0 : 0) ||
+              agent.updatedAt ||
+              wt.lastActivityAt ||
+              0,
+            kind: 'orca_live',
+            project: proj,
+            worktree: wt,
+            agent,
+            hasQuestion: Boolean(agent.needsAttention || st === 'bug_found'),
+            isActive: agent.state === 'working' || st === 'running' || st === 'judging',
+            isDone: st === 'passed',
+            isFreshDone: st === 'passed',
+            questionSessionId: agent.orcaSessionId,
+            questionReplyTarget: agent.replyTarget,
+            projectLabel: proj.name,
+          });
+        }
+      }
+    }
+
+    allTestRows.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+
     rows.sort((a, b) => {
       if (a.priority !== b.priority) return a.priority - b.priority;
       return b.updatedAtMs - a.updatedAtMs;
@@ -391,11 +553,13 @@ export function App() {
       all: rows.length,
       question: rows.filter((r) => r.hasQuestion).length + orcaOverview.inboxQuestions.length,
       active: rows.filter((r) => r.isActive).length,
+      tests: testSummary.bug > 0 ? testSummary.bug : testSummary.total,
       done: rows.filter((r) => r.isDone).length,
     };
 
     const q = search.trim().toLowerCase();
-    const filtered = rows.filter((r) => {
+    const sourceRows = filter === 'tests' ? allTestRows : rows;
+    const filtered = sourceRows.filter((r) => {
       if (filter === 'question' && !r.hasQuestion) return false;
       if (filter === 'active' && !r.isActive) return false;
       if (filter === 'done' && !r.isDone) return false;
@@ -406,6 +570,7 @@ export function App() {
           r.projectLabel,
           r.agent?.title,
           r.agent?.lastAssistantMessage,
+          r.agent?.autoTest?.summary,
         ]
           .filter(Boolean)
           .join(' ')
@@ -427,6 +592,7 @@ export function App() {
       boardRows: filtered,
       idleProjects: otherProjs,
       counts: totalCounts,
+      testSummary,
     };
   }, [tasks, orcaOverview, orcaAgentBySession, settings.autoDetectEnabled, acknowledgedDoneIds, filter, search]);
 
@@ -467,6 +633,31 @@ export function App() {
       showToast(next ? '自動検知をオンにしました' : '自動検知を一時停止しました');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleRunRowAutoTest = async (sessionId: string) => {
+    if (testingSessions[sessionId] || !runner.connected) return;
+    setTestingSessions((p) => ({ ...p, [sessionId]: true }));
+    try {
+      const res = await api.runOrcaSessionAutoTest(sessionId, true);
+      if (res.overview) setOrcaOverview(res.overview);
+      if (res.autoTest.status === 'passed') {
+        showToast('自動テストに合格しました');
+      } else if (res.autoTest.status === 'bug_found') {
+        showToast(
+          res.autoTest.reportedToOrca
+            ? 'バグを検出し、Orcaへ自動報告しました'
+            : '自動テストでバグを検出しました',
+          'error',
+        );
+      } else {
+        showToast(res.autoTest.judgmentReason || '自動テスト対象外です');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setTestingSessions((p) => ({ ...p, [sessionId]: false }));
     }
   };
 
@@ -700,6 +891,73 @@ export function App() {
           </section>
         )}
 
+        {/* 2.5 Global Auto-Test Status Strip (always visible above the fold on iPad) */}
+        <button
+          type="button"
+          onClick={() => setFilter((prev) => (prev === 'tests' ? 'all' : 'tests'))}
+          className="flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-colors"
+          style={
+            !runner.connected || testSummary.bug > 0 || testSummary.error > 0
+              ? {
+                  backgroundColor: 'var(--danger-bg)',
+                  borderColor: 'var(--danger-border)',
+                  color: 'var(--ink)',
+                }
+              : testSummary.testing > 0
+                ? {
+                    backgroundColor: 'var(--live-bg)',
+                    borderColor: 'var(--live-border)',
+                    color: 'var(--ink)',
+                  }
+                : {
+                    backgroundColor: 'var(--done-bg)',
+                    borderColor: 'var(--done-border)',
+                    color: 'var(--ink)',
+                  }
+          }
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-bold">
+              {!runner.connected ? (
+                <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
+              ) : testSummary.testing > 0 ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: 'var(--live)' }} />
+              ) : testSummary.bug > 0 || testSummary.error > 0 ? (
+                <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--danger)' }} />
+              ) : (
+                <FlaskConical className="h-4 w-4 shrink-0" style={{ color: 'var(--done)' }} />
+              )}
+              <span>
+                {!runner.connected
+                  ? '自動テスト停止中（TUF01 ランナー未接続）'
+                  : testSummary.testing > 0
+                    ? `自動テスト実行中: ${testSummary.runningProject}`
+                    : testSummary.bug > 0 || testSummary.error > 0
+                      ? `自動テストで不具合検出（バグ ${testSummary.bug}件${testSummary.error > 0 ? ` / エラー ${testSummary.error}件` : ''}）`
+                      : `自動テスト稼働中 · 合格 ${testSummary.passed}件`}
+              </span>
+            </div>
+            <p className="mt-0.5 truncate text-[12px] text-[var(--ink-2)]">
+              {!runner.connected
+                ? 'TUF01 側ランナーが接続されると確認なしで自動テストを再開します'
+                : testSummary.testing > 0
+                  ? `${testSummary.runningSummary} · 合格 ${testSummary.passed} · 対象外 ${testSummary.skipped}`
+                  : [
+                      `対象外 ${testSummary.skipped}件`,
+                      testSummary.untested > 0 ? `待機 ${testSummary.untested}件` : null,
+                      testSummary.latestProject
+                        ? `最新: ${testSummary.latestProject} ${testSummary.latestStatus === 'passed' ? '合格' : '要確認'}${testSummary.latestTimeStr ? ` (${testSummary.latestTimeStr})` : ''}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+            </p>
+          </div>
+          <span className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] font-semibold text-[var(--ink)]">
+            {filter === 'tests' ? 'ボードへ' : '状況を見る ›'}
+          </span>
+        </button>
+
         {/* 3. Filter Pills & Compact Search */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -708,11 +966,18 @@ export function App() {
                 { id: 'all', label: 'すべて', count: counts.all },
                 { id: 'question', label: '? 要対応', count: counts.question },
                 { id: 'active', label: '進行中', count: counts.active },
+                {
+                  id: 'tests',
+                  label: testSummary.bug > 0 ? 'テスト BUG' : 'テスト',
+                  count: counts.tests,
+                },
                 { id: 'done', label: 'Done', count: counts.done },
               ] as const
             ).map((f) => {
               const active = filter === f.id;
               const isLitQuestion = f.id === 'question' && f.count > 0;
+              const isLitBug = f.id === 'tests' && testSummary.bug > 0 && !active;
+              const isLitTesting = f.id === 'tests' && testSummary.testing > 0 && !active && !isLitBug;
               return (
                 <button
                   key={f.id}
@@ -720,23 +985,35 @@ export function App() {
                   onClick={() => setFilter(f.id)}
                   className="inline-flex h-10 items-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-medium transition-colors"
                   style={
-                    isLitQuestion
+                    active
                       ? {
-                          backgroundColor: 'var(--alert)',
-                          borderColor: 'var(--alert-border)',
-                          color: 'var(--alert-ink)',
+                          backgroundColor: 'var(--btn-primary-bg)',
+                          borderColor: 'var(--btn-primary-bg)',
+                          color: 'var(--btn-primary-fg)',
                         }
-                      : active
+                      : isLitQuestion
                         ? {
-                            backgroundColor: 'var(--btn-primary-bg)',
-                            borderColor: 'var(--btn-primary-bg)',
-                            color: 'var(--btn-primary-fg)',
+                            backgroundColor: 'var(--alert)',
+                            borderColor: 'var(--alert-border)',
+                            color: 'var(--alert-ink)',
                           }
-                        : {
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--ink-2)',
-                          }
+                        : isLitBug
+                          ? {
+                              backgroundColor: 'var(--danger-bg)',
+                              borderColor: 'var(--danger-border)',
+                              color: 'var(--danger)',
+                            }
+                          : isLitTesting
+                            ? {
+                                backgroundColor: 'var(--live-bg)',
+                                borderColor: 'var(--live-border)',
+                                color: 'var(--live)',
+                              }
+                            : {
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--ink-2)',
+                              }
                   }
                 >
                   <span>{f.label}</span>
@@ -825,36 +1102,42 @@ export function App() {
                   ? Math.max(0, Math.ceil((Date.parse(task.detectAfter) - nowMs) / 1000))
                   : null;
 
+              const isTestsView = filter === 'tests';
               const humanAction = agent?.humanAction ?? null;
               const autoTest = agent?.autoTest ?? null;
               const isDeviceAction = Boolean(
                 row.hasQuestion && humanAction?.needsHumanAction && humanAction.kind === 'device_action',
               );
-              const actionKindChip =
-                autoTest?.status === 'bug_found'
-                  ? autoTest.reportedToOrca
-                    ? `BUG ${autoTest.bugs.length || 1}件 · Orca報告済`
-                    : `BUG ${autoTest.bugs.length || 1}件`
-                  : row.hasQuestion && humanAction?.needsHumanAction
-                    ? humanAction.kind === 'device_action'
-                      ? 'PC・操作'
-                      : humanAction.kind === 'approval'
-                        ? '承認待ち'
-                        : humanAction.kind === 'review'
-                          ? '確認'
-                          : '質問'
-                    : null;
+              const humanActionChip =
+                row.hasQuestion && !isTestsView && humanAction?.needsHumanAction
+                  ? humanAction.kind === 'device_action'
+                    ? 'PC・操作'
+                    : humanAction.kind === 'approval'
+                      ? '承認待ち'
+                      : humanAction.kind === 'review'
+                        ? '確認'
+                        : '質問'
+                  : null;
+              const autoTestChip = agent ? getAutoTestChipMeta(autoTest, agent.state) : null;
+              const autoTestCmdChip =
+                autoTest && autoTest.commandSummary.length > 0 ? autoTest.commandSummary[0] : null;
+              const autoTestTime = autoTest?.updatedAt ? formatTimeShort(autoTest.updatedAt) : '';
 
               const titleText = task ? task.title : agent?.title ?? 'Orca セッション';
-              const subtitleText =
-                autoTest?.status === 'judging'
-                  ? '自動テスト可能かどうかローカルLLMが判断中...'
+              const subtitleText = isTestsView
+                ? autoTest
+                  ? autoTest.summary || autoTest.judgmentReason
+                  : agent?.state === 'working'
+                    ? 'Orca 作業中（返答が返ると確認なしで自動テストを実行します）'
+                    : '自動テスト待機中（右のボタンから今すぐ実行できます）'
+                : autoTest?.status === 'judging'
+                  ? '自動テスト構成を確認中...'
                   : autoTest?.status === 'running'
                     ? autoTest.summary || '自動テストを実行中...'
                     : autoTest?.status === 'bug_found'
                       ? autoTest.summary
                       : autoTest?.status === 'passed' && !row.hasQuestion
-                        ? `自動テスト合格: ${autoTest.summary}`
+                        ? autoTest.summary
                         : row.hasQuestion
                           ? humanAction?.needsHumanAction
                             ? humanAction.steps.length > 0
@@ -915,27 +1198,70 @@ export function App() {
                   key={row.key}
                   className="overflow-hidden rounded-2xl border transition-[background-color,border-color]"
                   style={
-                    row.hasQuestion
-                      ? {
-                          backgroundColor: 'var(--alert-row)',
-                          borderColor: 'var(--alert-border)',
-                          borderWidth: '1.5px',
-                        }
-                      : row.isFreshDone
+                    isTestsView
+                      ? autoTest?.status === 'bug_found' || autoTest?.status === 'error'
                         ? {
-                            backgroundColor: 'var(--done-bg)',
-                            borderColor: 'var(--done-border)',
+                            backgroundColor: 'var(--danger-bg)',
+                            borderColor: 'var(--danger-border)',
                             borderWidth: '1.5px',
                           }
-                        : {
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border)',
+                        : autoTest?.status === 'passed'
+                          ? {
+                              backgroundColor: 'var(--done-bg)',
+                              borderColor: 'var(--done-border)',
+                              borderWidth: '1.5px',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border)',
+                            }
+                      : row.hasQuestion
+                        ? {
+                            backgroundColor: 'var(--alert-row)',
+                            borderColor: 'var(--alert-border)',
+                            borderWidth: '1.5px',
                           }
+                        : row.isFreshDone
+                          ? {
+                              backgroundColor: 'var(--done-bg)',
+                              borderColor: 'var(--done-border)',
+                              borderWidth: '1.5px',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border)',
+                            }
                   }
                 >
                   <div className="flex items-center gap-3 px-4 py-3.5 sm:gap-4 sm:px-5 sm:py-4">
                     {/* Left Status Glyph */}
-                    {row.hasQuestion ? (
+                    {isTestsView ? (
+                      <button
+                        type="button"
+                        onClick={openDetail}
+                        aria-label="自動テスト結果を開く"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                        style={
+                          autoTest?.status === 'bug_found' || autoTest?.status === 'error'
+                            ? { backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }
+                            : autoTest?.status === 'passed'
+                              ? { backgroundColor: 'var(--done-bg)', color: 'var(--done)' }
+                              : autoTest?.status === 'running' || autoTest?.status === 'judging'
+                                ? { backgroundColor: 'var(--live-bg)', color: 'var(--live)' }
+                                : { backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-3)' }
+                        }
+                      >
+                        {autoTest?.status === 'bug_found' || autoTest?.status === 'error' ? (
+                          <AlertTriangle className="h-5 w-5" strokeWidth={2.2} />
+                        ) : autoTest?.status === 'passed' ? (
+                          <Check className="h-5 w-5" strokeWidth={2.5} />
+                        ) : autoTest?.status === 'running' || autoTest?.status === 'judging' ? (
+                          <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.2} />
+                        ) : (
+                          <FlaskConical className="h-4.5 w-4.5" strokeWidth={1.9} />
+                        )}
+                      </button>
+                    ) : row.hasQuestion ? (
                       <button
                         type="button"
                         onClick={toggleQuestion}
@@ -1000,24 +1326,30 @@ export function App() {
                             {row.projectLabel}
                           </span>
                         )}
-                        {actionKindChip && (
+                        {humanActionChip && (
                           <span
                             className="font-mono-data rounded px-1.5 py-0.5 text-[11px] font-bold"
-                            style={
-                              autoTest?.status === 'bug_found'
-                                ? { backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }
-                                : { backgroundColor: 'var(--alert)', color: 'var(--alert-ink)' }
-                            }
+                            style={{ backgroundColor: 'var(--alert)', color: 'var(--alert-ink)' }}
                           >
-                            {actionKindChip}
+                            {humanActionChip}
                           </span>
                         )}
-                        {autoTest?.status === 'passed' && (
+                        {autoTestChip && (
                           <span
                             className="font-mono-data rounded px-1.5 py-0.5 text-[11px] font-bold"
-                            style={{ backgroundColor: 'var(--done-bg)', color: 'var(--done)' }}
+                            style={autoTestChip.style}
                           >
-                            TEST PASS
+                            {autoTestChip.label}
+                          </span>
+                        )}
+                        {autoTestCmdChip && (
+                          <span className="font-mono-data rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--ink-2)]">
+                            {autoTestCmdChip}
+                          </span>
+                        )}
+                        {autoTestTime && (
+                          <span className="font-mono-data text-[11px] text-[var(--ink-3)]">
+                            {autoTestTime}
                           </span>
                         )}
                         <span className="line-clamp-1 flex-1 text-[var(--ink-2)]">
@@ -1028,7 +1360,39 @@ export function App() {
 
                     {/* Right Status beside Idea (Question `?` button OR crisp status pill) */}
                     <div className="flex shrink-0 items-center gap-2">
-                      {row.hasQuestion ? (
+                      {isTestsView && row.questionSessionId ? (
+                        <button
+                          type="button"
+                          disabled={
+                            !runner.connected ||
+                            Boolean(testingSessions[row.questionSessionId]) ||
+                            autoTest?.status === 'running' ||
+                            autoTest?.status === 'judging'
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRunRowAutoTest(row.questionSessionId!);
+                          }}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-semibold text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                        >
+                          {testingSessions[row.questionSessionId] ||
+                          autoTest?.status === 'running' ||
+                          autoTest?.status === 'judging' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FlaskConical className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {testingSessions[row.questionSessionId] ||
+                            autoTest?.status === 'running' ||
+                            autoTest?.status === 'judging'
+                              ? '実行中…'
+                              : autoTest
+                                ? '再テスト'
+                                : 'テスト実行'}
+                          </span>
+                        </button>
+                      ) : row.hasQuestion ? (
                         <>
                           <button
                             type="button"
@@ -1096,7 +1460,7 @@ export function App() {
                   </div>
 
                   {/* Inline Question & Tap-to-Select Choices Drawer */}
-                  {isQuestionOpen && row.questionSessionId && (
+                  {isQuestionOpen && !isTestsView && row.questionSessionId && (
                     <QuestionDrawer
                       sessionId={row.questionSessionId}
                       replyTarget={row.questionReplyTarget}
@@ -1159,6 +1523,8 @@ export function App() {
               <div className="mt-2 divide-y divide-[var(--border)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)]">
                 {idleProjects.map((proj) => {
                   const latestAgent = proj.worktrees.flatMap((w) => w.agents)[0];
+                  const projTest = pickProjectAutoTest(proj);
+                  const projTestChip = projTest ? getAutoTestChipMeta(projTest, 'done') : null;
                   return (
                     <button
                       key={proj.repoId}
@@ -1177,10 +1543,18 @@ export function App() {
                       className="flex min-h-[60px] w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-hover)]"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono-data text-[13.5px] font-semibold text-[var(--ink)]">
                             {proj.name}
                           </span>
+                          {projTestChip && (
+                            <span
+                              className="font-mono-data rounded px-1.5 py-0.5 text-[10.5px] font-bold"
+                              style={projTestChip.style}
+                            >
+                              {projTestChip.label}
+                            </span>
+                          )}
                           {latestAgent && (
                             <span className="font-mono-data text-[11.5px] text-[var(--ink-3)]">
                               {latestAgent.agent}

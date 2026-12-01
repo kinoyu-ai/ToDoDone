@@ -421,7 +421,14 @@ export function OrcaSessionPanel({
 
           {(() => {
             const effectiveAutoTest = localAutoTest ?? transcript?.autoTest ?? session?.autoTest ?? null;
-            if (!effectiveAutoTest) return null;
+            if (!effectiveAutoTest) {
+              return (
+                <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[12.5px] text-[var(--ink-2)]">
+                  <span className="font-semibold text-[var(--ink)]">自動テスト: 未実行</span>
+                  <span className="ml-2">上の「自動テスト」ボタンから今すぐ実行できます。</span>
+                </div>
+              );
+            }
             return (
               <div
                 className="mt-3 rounded-xl border p-3 text-[12.5px]"
@@ -434,7 +441,7 @@ export function OrcaSessionPanel({
                 }
               >
                 <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--ink)]">
-                  {effectiveAutoTest.status === 'bug_found' ? (
+                  {effectiveAutoTest.status === 'bug_found' || effectiveAutoTest.status === 'error' ? (
                     <AlertTriangle className="h-3.5 w-3.5" style={{ color: 'var(--danger)' }} />
                   ) : effectiveAutoTest.status === 'passed' ? (
                     <CheckCircle2 className="h-3.5 w-3.5" style={{ color: 'var(--done)' }} />
@@ -444,14 +451,24 @@ export function OrcaSessionPanel({
                   <span>
                     {effectiveAutoTest.status === 'bug_found'
                       ? `自動テスト: バグ検出 (${effectiveAutoTest.bugs.length}件)`
-                      : effectiveAutoTest.status === 'passed'
-                        ? '自動テスト: 合格'
-                        : effectiveAutoTest.status === 'running'
-                          ? '自動テスト実行中...'
-                          : effectiveAutoTest.status === 'judging'
-                            ? '自動テスト可否を判断中...'
-                            : '自動テスト対象外'}
+                      : effectiveAutoTest.status === 'error'
+                        ? '自動テスト: エラー'
+                        : effectiveAutoTest.status === 'passed'
+                          ? '自動テスト: 合格'
+                          : effectiveAutoTest.status === 'running'
+                            ? '自動テスト実行中...'
+                            : effectiveAutoTest.status === 'judging'
+                              ? '自動テスト構成を確認中...'
+                              : '自動テスト: 対象外'}
                   </span>
+                  {effectiveAutoTest.updatedAt && (
+                    <span className="font-mono-data text-[11px] font-normal text-[var(--ink-3)]">
+                      {new Date(effectiveAutoTest.updatedAt).toLocaleTimeString('ja-JP', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  )}
                   {effectiveAutoTest.reportedToOrca && (
                     <span className="font-mono-data rounded bg-[var(--ink)] px-1.5 py-0.5 text-[10.5px] text-[var(--bg-surface)]">
                       Orcaへ自動報告済
@@ -459,6 +476,18 @@ export function OrcaSessionPanel({
                   )}
                 </div>
                 <p className="mt-1 text-[var(--ink-2)]">{effectiveAutoTest.summary}</p>
+                {effectiveAutoTest.commandSummary.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {effectiveAutoTest.commandSummary.map((cmd, idx) => (
+                      <span
+                        key={idx}
+                        className="font-mono-data rounded border border-[var(--border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--ink-2)]"
+                      >
+                        {cmd}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {effectiveAutoTest.bugs.length > 0 && (
                   <ul className="mt-1.5 space-y-1 border-t border-[var(--danger-border)] pt-1.5">
                     {effectiveAutoTest.bugs.map((b, idx) => (
