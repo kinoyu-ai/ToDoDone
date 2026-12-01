@@ -303,6 +303,10 @@ export class AppDatabase {
         typeof patch.autoDetectDelaySeconds === 'number' && Number.isFinite(patch.autoDetectDelaySeconds)
           ? Math.max(2, Math.min(120, Math.round(patch.autoDetectDelaySeconds)))
           : current.autoDetectDelaySeconds,
+      mem0MaxResults:
+        typeof patch.mem0MaxResults === 'number' && Number.isFinite(patch.mem0MaxResults)
+          ? Math.max(1, Math.min(20, Math.round(patch.mem0MaxResults)))
+          : current.mem0MaxResults,
     };
     this.setKv('app_settings', JSON.stringify(merged));
     return merged;

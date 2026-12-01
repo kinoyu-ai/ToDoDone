@@ -189,10 +189,11 @@ export async function generateSpecViaServer(
   settings: AppSettings,
   title: string,
   memo: string,
+  memoryContext?: string | null,
 ): Promise<{ spec: SpecDocument; markdown: string; model: string }> {
   const { model, content } = await callLlmChat(settings, [
     { role: 'system', content: buildSpecSystemPrompt() },
-    { role: 'user', content: buildSpecUserPrompt(title, memo) },
+    { role: 'user', content: buildSpecUserPrompt(title, memo, memoryContext) },
   ]);
   const parsed = extractJsonObject<Partial<SpecDocument>>(content);
   const spec = normalizeSpecDocument(parsed, title, memo);

@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildSpecUserPrompt,
   extractHumanActionHeuristic,
   extractJsonObject,
   extractQuestionFromMessage,
+  formatMem0ContextBlock,
   normalizeAutoTestEvaluation,
   normalizeAutoTestJudgment,
   normalizeHumanActionPlan,
@@ -186,4 +188,18 @@ test('normalizeAutoTestEvaluation enforces hard fail guard and synthesizes bug r
   assert.equal(evalRes.passed, false);
   assert.equal(evalRes.bugs.length, 1);
   assert.match(evalRes.reportForOrca, /不具合/);
+});
+
+test('formatMem0ContextBlock deduplicates memories and injects into spec prompt', () => {
+  const ctx = formatMem0ContextBlock([
+    { id: '1', memory: 'iPad mini 1st gen (iOS 9) 互換を重視する', metadata: { project: 'ToDoDone' } },
+    { id: '2', memory: 'iPad mini 1st gen (iOS 9) 互換を重視する' },
+    { id: '3', memory: 'GitHub は private リポジトリで作成する' },
+  ]);
+  assert.match(ctx, /過去の記憶 \(Mem0/);
+  assert.match(ctx, /\[ToDoDone\] iPad mini 1st gen/);
+  assert.match(ctx, /GitHub は private/);
+  const prompt = buildSpecUserPrompt('メモアプリ', 'シンプルなUIで作って', ctx);
+  assert.match(prompt, /過去の記憶 \(Mem0/);
+  assert.match(prompt, /シンプルなUIで作って/);
 });

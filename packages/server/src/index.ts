@@ -17,6 +17,15 @@ import {
 import { AppDatabase } from './db.js';
 import { RealtimeHub } from './hub.js';
 import { callLlmChat, generateSpecViaServer, listLlmModels, testLlmConnection } from './llm.js';
+import {
+  addMem0Memories,
+  clearMem0Memories,
+  deleteMem0Memory,
+  getMem0Health,
+  listMem0Memories,
+  searchMem0Memories,
+  syncMem0LlmConfig,
+} from './mem0.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -200,6 +209,7 @@ export function createAppServer(options: ServerOptions = {}) {
         );
         hub.emitTaskUpdated(task);
         hub.emitTaskEvent(ev);
+        hub.rememberMemoCreated(task);
         if (task.status === 'queued') {
           hub.tryDispatchNext();
         }
@@ -443,14 +453,16 @@ export function createAppServer(options: ServerOptions = {}) {
             return;
           }
           const settings = db.getSettings();
+          const memoryContext = await hub.recallMemoryContext(`${existing.title} ${existing.memo}`);
           let result: { spec: SpecDocument; markdown: string; model: string };
           if (settings.llmExecutionNode === 'server') {
-            result = await generateSpecViaServer(settings, existing.title, existing.memo);
+            result = await generateSpecViaServer(settings, existing.title, existing.memo, memoryContext);
           } else {
             result = await hub.callRunnerRpc('llm_generate_spec', {
               settings,
               title: existing.title,
               memo: existing.memo,
+              memoryContext,
             });
           }
           const updated = db.patchTask(taskId, {
@@ -481,10 +493,73 @@ export function createAppServer(options: ServerOptions = {}) {
         const body = await readJsonBody<Partial<AppSettings>>(req);
         const settings = db.updateSettings(body);
         hub.emitSettingsUpdated(settings);
+        void syncMem0LlmConfig(settings);
         if (settings.autoDetectEnabled) {
           hub.tryDispatchNext();
         }
         sendJson(res, 200, { settings });
+        return;
+      }
+
+      // --- Mem0 Persistent Memory API ---
+      if (pathname === '/api/memories/health' && method === 'GET') {
+        const settings = db.getSettings();
+        const health = await getMem0Health(settings);
+        sendJson(res, 200, { health });
+        return;
+      }
+
+      if (pathname === '/api/memories' && method === 'GET') {
+        const settings = db.getSettings();
+        const query = url.searchParams.get('q')?.trim() ?? '';
+        const limit = Number(url.searchParams.get('limit') || 60);
+        const health = await getMem0Health(settings);
+        if (!health.ok) {
+          sendJson(res, 200, { health, memories: [] });
+          return;
+        }
+        const memories = query
+          ? await searchMem0Memories(settings, query, { limit: Math.min(30, limit) })
+          : await listMem0Memories(settings, { limit });
+        sendJson(res, 200, { health, memories });
+        return;
+      }
+
+      if (pathname === '/api/memories' && method === 'POST') {
+        const settings = db.getSettings();
+        const body = await readJsonBody<{ text?: string; project?: string; infer?: boolean }>(req);
+        const text = body.text?.trim() ?? '';
+        if (!text) {
+          sendJson(res, 400, { error: '記憶させる内容を入力してください。' });
+          return;
+        }
+        const metadata: Record<string, unknown> = { source: 'manual' };
+        if (body.project?.trim()) metadata.project = body.project.trim();
+        const added = await addMem0Memories(settings, {
+          text,
+          metadata,
+          infer: body.infer === true,
+        });
+        const health = await getMem0Health(settings);
+        sendJson(res, 201, { ok: added.ok, results: added.results, health });
+        return;
+      }
+
+      if (pathname === '/api/memories' && method === 'DELETE') {
+        const settings = db.getSettings();
+        await clearMem0Memories(settings);
+        const health = await getMem0Health(settings);
+        sendJson(res, 200, { ok: true, health });
+        return;
+      }
+
+      const memItemMatch = pathname.match(/^\/api\/memories\/([^/]+)$/);
+      if (memItemMatch && method === 'DELETE') {
+        const settings = db.getSettings();
+        const memoryId = decodeURIComponent(memItemMatch[1]);
+        await deleteMem0Memory(settings, memoryId);
+        const health = await getMem0Health(settings);
+        sendJson(res, 200, { ok: true, health });
         return;
       }
 
@@ -583,6 +658,25 @@ export function createAppServer(options: ServerOptions = {}) {
             return;
           }
           hub.clearDismissedOrcaSession(sessionId);
+          const overview = hub.getOrcaOverview();
+          let matchedProjName: string | undefined;
+          let matchedLastMsg: string | undefined;
+          for (const p of overview.projects) {
+            for (const w of p.worktrees) {
+              for (const a of w.agents) {
+                if (a.orcaSessionId === sessionId) {
+                  matchedProjName = p.name;
+                  matchedLastMsg = a.lastAssistantMessage ?? undefined;
+                }
+              }
+            }
+          }
+          hub.rememberHumanReply({
+            sessionId,
+            projectName: matchedProjName,
+            questionText: matchedLastMsg,
+            answerText: message,
+          });
           sendJson(res, 200, { result });
           return;
         }
@@ -612,6 +706,11 @@ export function createAppServer(options: ServerOptions = {}) {
           sendJson(res, 502, { error: result.detail || 'インボックスへの返信に失敗しました。', result });
           return;
         }
+        hub.rememberHumanReply({
+          sessionId: messageId,
+          projectName: 'Orca Inbox',
+          answerText: message,
+        });
         sendJson(res, 200, { result });
         return;
       }

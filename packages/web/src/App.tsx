@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -24,6 +25,7 @@ import {
   type AppSettings,
   type AutoTestResult,
   type CreateTaskInput,
+  type Mem0HealthStatus,
   type OrcaAgentSummary,
   type OrcaOverview,
   type OrcaProjectSummary,
@@ -34,6 +36,7 @@ import {
   type UiWsMessage,
 } from '@tododone/shared';
 import { api, getUiWsUrl } from './api';
+import { MemoryDrawer } from './components/MemoryDrawer';
 import { OrcaSessionPanel, orcaStateTone } from './components/OrcaSessionPanel';
 import { QuestionDrawer } from './components/QuestionDrawer';
 import { QuickCapture } from './components/QuickCapture';
@@ -188,6 +191,8 @@ export function App() {
 
   const [refreshingOrca, setRefreshingOrca] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [mem0Health, setMem0Health] = useState<Mem0HealthStatus | null>(null);
   const [toast, setToast] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -197,6 +202,15 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  useEffect(() => {
+    api
+      .getMem0Health()
+      .then((res) => setMem0Health(res.health))
+      .catch(() => {
+        // ignore startup check error
+      });
+  }, []);
 
   const toggleTheme = () => {
     setTheme((prev) => {
@@ -795,6 +809,22 @@ export function App() {
               <span className="font-mono-data text-[11.5px]">
                 {settings.autoDetectEnabled ? 'ON' : 'OFF'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMemoryOpen(true)}
+              aria-label="Mem0 メモリを開く"
+              title="Mem0 メモリ（記憶の確認・追加・検索）"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12.5px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+            >
+              <Brain className="h-4 w-4" strokeWidth={1.75} />
+              <span className="hidden sm:inline">メモリ</span>
+              {mem0Health?.ok && (
+                <span className="font-mono-data tabular-nums text-[11px] opacity-80">
+                  {mem0Health.totalMemories}
+                </span>
+              )}
             </button>
 
             <button
@@ -1651,6 +1681,15 @@ export function App() {
         </div>
       )}
 
+      {/* Mem0 Memory Drawer */}
+      <MemoryDrawer
+        open={memoryOpen}
+        projects={orcaOverview.projects}
+        onClose={() => setMemoryOpen(false)}
+        onHealthChange={(h) => setMem0Health(h)}
+        onToast={showToast}
+      />
+
       {/* Settings Drawer */}
       <SettingsDrawer
         open={settingsOpen}
@@ -1659,6 +1698,10 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         onSaved={(updated) => {
           setSettings(updated);
+          api
+            .getMem0Health()
+            .then((res) => setMem0Health(res.health))
+            .catch(() => {});
           showToast('設定を保存しました');
         }}
       />

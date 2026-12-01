@@ -242,12 +242,13 @@ export async function generateSpecWithLocalLlm(
   title: string,
   memo: string,
   hubProxy?: HubLlmProxy,
+  memoryContext?: string | null,
 ): Promise<{ spec: SpecDocument; markdown: string; model: string }> {
   const { model, content } = await callLocalLlm(
     settings,
     [
       { role: 'system', content: buildSpecSystemPrompt() },
-      { role: 'user', content: buildSpecUserPrompt(title, memo) },
+      { role: 'user', content: buildSpecUserPrompt(title, memo, memoryContext) },
     ],
     240_000,
     hubProxy,
@@ -263,12 +264,13 @@ export async function evaluateSpecWithLocalLlm(
   spec: SpecDocument,
   evidence: ReviewEvidence,
   hubProxy?: HubLlmProxy,
+  memoryContext?: string | null,
 ): Promise<{ feedback: SpecFeedback; model: string }> {
   const { model, content } = await callLocalLlm(
     settings,
     [
       { role: 'system', content: buildSpecReviewSystemPrompt() },
-      { role: 'user', content: buildSpecReviewUserPrompt(spec, evidence) },
+      { role: 'user', content: buildSpecReviewUserPrompt(spec, evidence, memoryContext) },
     ],
     240_000,
     hubProxy,
@@ -305,12 +307,13 @@ export async function extractMemoUpdateFeedbackWithLocalLlm(
   previousMemo: string,
   updatedMemo: string,
   hubProxy?: HubLlmProxy,
+  memoryContext?: string | null,
 ): Promise<{ hasActionableChange: boolean; summary: string; specFeedback: string; model: string }> {
   const { model, content } = await callLocalLlm(
     settings,
     [
       { role: 'system', content: buildMemoUpdateSystemPrompt() },
-      { role: 'user', content: buildMemoUpdateUserPrompt(title, previousMemo, updatedMemo) },
+      { role: 'user', content: buildMemoUpdateUserPrompt(title, previousMemo, updatedMemo, memoryContext) },
     ],
     180_000,
     hubProxy,

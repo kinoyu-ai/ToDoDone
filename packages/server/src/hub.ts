@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   ACTIVE_TASK_STATUSES,
   EMPTY_ORCA_OVERVIEW,
+  formatMem0ContextBlock,
   hashMessageText,
   normalizeAutoTestEvaluation,
   type AppSettings,
@@ -31,6 +32,7 @@ import {
   analyzeHumanActionViaServer,
   evaluateAutoTestViaServer,
 } from './llm.js';
+import { addMem0Memories, searchMem0Memories, syncMem0LlmConfig } from './mem0.js';
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -95,6 +97,7 @@ export class RealtimeHub {
   private autoTestBusy = false;
   private closed = false;
   private dismissed: DismissedQuestionsState = { sessions: {}, inbox: {} };
+  private mem0RecordedKeys = new Set<string>();
 
   constructor(
     private db: AppDatabase,
@@ -102,6 +105,7 @@ export class RealtimeHub {
   ) {
     this.dismissed = this.loadDismissedState();
     this.loadAutoTestCache();
+    void syncMem0LlmConfig(this.db.getSettings());
     this.uiWss = new WebSocketServer({ noServer: true });
     this.runnerWss = new WebSocketServer({ noServer: true });
 
@@ -439,6 +443,75 @@ export class RealtimeHub {
     return { ...transcript, autoTest };
   }
 
+  async recallMemoryContext(query: string, limit?: number): Promise<string> {
+    const settings = this.db.getSettings();
+    if (!settings.mem0Enabled || !query.trim()) return '';
+    try {
+      const items = await searchMem0Memories(settings, query, { limit });
+      return formatMem0ContextBlock(items, limit ?? settings.mem0MaxResults ?? 6);
+    } catch {
+      return '';
+    }
+  }
+
+  private rememberInBackground(
+    dedupeKey: string,
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+    metadata?: Record<string, unknown>,
+    infer = true,
+  ): void {
+    const settings = this.db.getSettings();
+    if (!settings.mem0Enabled || this.closed) return;
+    if (this.mem0RecordedKeys.has(dedupeKey)) return;
+    this.mem0RecordedKeys.add(dedupeKey);
+    if (this.mem0RecordedKeys.size > 400) {
+      const first = this.mem0RecordedKeys.values().next().value;
+      if (first) this.mem0RecordedKeys.delete(first);
+    }
+    void addMem0Memories(settings, { messages, metadata, infer }).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[mem0] background learn skipped: ${msg}`);
+    });
+  }
+
+  rememberMemoCreated(task: Task): void {
+    const project = task.targetOrcaRepoName || task.projectSlug || '新規プロジェクト';
+    const text = [
+      `プロジェクト「${project}」についてのメモ・要望:`,
+      task.title && task.title !== task.memo ? `${task.title} — ${task.memo}` : task.memo,
+    ].join('\n');
+    this.rememberInBackground(
+      `memo:${task.id}:${hashMessageText(task.memo)}`,
+      [{ role: 'user', content: text.slice(0, 1200) }],
+      { source: 'memo', project, taskId: task.id },
+      true,
+    );
+  }
+
+  rememberHumanReply(params: {
+    sessionId?: string;
+    projectName?: string;
+    questionText?: string;
+    answerText: string;
+  }): void {
+    const answer = params.answerText.trim();
+    if (!answer) return;
+    const project = params.projectName || 'Orca';
+    const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    if (params.questionText?.trim()) {
+      messages.push({
+        role: 'assistant',
+        content: `[${project}] ${params.questionText.trim().slice(0, 600)}`,
+      });
+    }
+    messages.push({
+      role: 'user',
+      content: `[${project}への回答・方針] ${answer.slice(0, 800)}`,
+    });
+    const key = `reply:${params.sessionId || project}:${hashMessageText(answer)}`;
+    this.rememberInBackground(key, messages, { source: 'human_reply', project }, true);
+  }
+
   async analyzeSessionHumanAction(sessionId: string, force = false): Promise<HumanActionPlan | null> {
     if (force) {
       this.humanActionCache.delete(sessionId);
@@ -475,12 +548,17 @@ export class RealtimeHub {
     }
 
     const settings = this.db.getSettings();
+    const projectName = transcript.repo || existingAgent?.repo || 'プロジェクト';
+    const memoryContext = await this.recallMemoryContext(
+      `${projectName} ${transcript.title || ''} ${lastAssistant.text.slice(0, 500)}`,
+    );
     const input = {
-      projectName: transcript.repo || existingAgent?.repo || 'プロジェクト',
+      projectName,
       sessionTitle: transcript.title || existingAgent?.title || null,
       assistantMessage: lastAssistant.text,
       recentUserMessage: lastUser?.text ?? null,
       messageHash: fullHash,
+      memoryContext: memoryContext || null,
     };
 
     let result: { plan: HumanActionPlan; model: string };
@@ -731,6 +809,9 @@ export class RealtimeHub {
     }
 
     // Step 3: Evaluate test output via Local LLM (with deterministic fallback if LLM is temporarily unreachable)
+    const memoryContext = await this.recallMemoryContext(
+      `${projectName} 自動テスト ${transcript.title || ''} ${fullAssistantText.slice(0, 400)}`,
+    );
     const evalInput = {
       projectName,
       sessionTitle: transcript.title || loc?.agent.title || null,
@@ -738,6 +819,7 @@ export class RealtimeHub {
       assistantMessage: fullAssistantText,
       focusCheck: '',
       testReport,
+      memoryContext: memoryContext || null,
     };
 
     let evalResult: { evaluation: AutoTestEvaluation; model: string };
@@ -842,6 +924,17 @@ export class RealtimeHub {
       updatedAt: new Date().toISOString(),
     };
     this.setSessionAutoTestState(cleanId, overviewFingerprint, fullHash, bugResult);
+    this.rememberInBackground(
+      `autotest-bug:${cleanId}:${fullHash}`,
+      [
+        {
+          role: 'assistant',
+          content: `[${projectName} 自動テスト結果] ${evalResult.evaluation.summary} (${commandSummary.join(', ')})`,
+        },
+      ],
+      { source: 'auto_test', project: projectName },
+      false,
+    );
     return bugResult;
   }
 
@@ -1154,40 +1247,57 @@ export class RealtimeHub {
     if (!next) return;
 
     this.dispatchLock = true;
-    try {
-      let mode: RunTaskMode = forcedMode ?? 'full';
-      let userFeedback: string | undefined;
-
-      if (!forcedMode) {
-        if (next.pendingUserFeedback && (next.localPath || next.orcaWorktreeId)) {
-          mode = 'continue_feedback';
-          userFeedback = next.pendingUserFeedback;
-        } else if (next.specOnly && !next.specJson) {
-          mode = 'spec_only';
-        }
-      }
-
-      const sent = this.sendToRunner({
-        type: 'run_task',
-        task: next,
-        settings,
-        mode,
-        userFeedback,
-      });
-
-      if (sent) {
-        this.runnerStatus.activeTaskId = next.id;
-        this.broadcastUi({ type: 'runner_status', runner: this.getRunnerStatus() });
-        const ev = this.db.addEvent(
-          next.id,
-          'info',
-          'dispatch',
-          `TUF01 Runner (${this.runnerStatus.hostname ?? 'worker'}) にジョブを送信しました。`,
-        );
-        this.emitTaskEvent(ev);
-      }
-    } finally {
+    void this.dispatchTaskWithMemory(next, settings, forcedMode).finally(() => {
       this.dispatchLock = false;
+    });
+  }
+
+  private async dispatchTaskWithMemory(
+    next: Task,
+    settings: AppSettings,
+    forcedMode: RunTaskMode | null,
+  ): Promise<void> {
+    if (!this.isRunnerConnected() || this.runnerStatus.activeTaskId) return;
+
+    let mode: RunTaskMode = forcedMode ?? 'full';
+    let userFeedback: string | undefined;
+
+    if (!forcedMode) {
+      if (next.pendingUserFeedback && (next.localPath || next.orcaWorktreeId)) {
+        mode = 'continue_feedback';
+        userFeedback = next.pendingUserFeedback;
+      } else if (next.specOnly && !next.specJson) {
+        mode = 'spec_only';
+      }
+    }
+
+    const memoryContext = await this.recallMemoryContext(
+      `${next.targetOrcaRepoName || next.projectSlug || ''} ${next.title} ${next.memo} ${userFeedback || ''}`,
+    );
+
+    if (!this.isRunnerConnected() || this.runnerStatus.activeTaskId) return;
+
+    const sent = this.sendToRunner({
+      type: 'run_task',
+      task: next,
+      settings,
+      mode,
+      userFeedback,
+      memoryContext: memoryContext || null,
+    });
+
+    if (sent) {
+      this.runnerStatus.activeTaskId = next.id;
+      this.broadcastUi({ type: 'runner_status', runner: this.getRunnerStatus() });
+      const ev = this.db.addEvent(
+        next.id,
+        'info',
+        'dispatch',
+        memoryContext
+          ? `TUF01 Runner (${this.runnerStatus.hostname ?? 'worker'}) にジョブを送信しました（Mem0 の記憶を参照）。`
+          : `TUF01 Runner (${this.runnerStatus.hostname ?? 'worker'}) にジョブを送信しました。`,
+      );
+      this.emitTaskEvent(ev);
     }
   }
 

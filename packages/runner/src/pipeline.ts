@@ -49,11 +49,12 @@ export async function executeTaskPipeline(params: {
   settings: AppSettings;
   mode: RunTaskMode;
   userFeedback?: string;
+  memoryContext?: string | null;
   hubProxy?: HubLlmProxy;
   isCancelled: () => boolean;
   reporter: PipelineReporter;
 }): Promise<void> {
-  const { settings, mode, userFeedback, hubProxy, isCancelled, reporter } = params;
+  const { settings, mode, userFeedback, memoryContext, hubProxy, isCancelled, reporter } = params;
   let task: Task = { ...params.task };
   let autoInjectedFeedback: string | null = null;
   let routedToExistingProject = false;
@@ -82,6 +83,7 @@ export async function executeTaskPipeline(params: {
           task.lastProcessedMemo ?? '',
           task.memo,
           hubProxy,
+          memoryContext,
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -264,7 +266,13 @@ export async function executeTaskPipeline(params: {
 
       let generatedModel = 'fallback';
       try {
-        const generated = await generateSpecWithLocalLlm(settings, task.title, task.memo, hubProxy);
+        const generated = await generateSpecWithLocalLlm(
+          settings,
+          task.title,
+          task.memo,
+          hubProxy,
+          memoryContext,
+        );
         if (isCancelled()) return;
         spec = generated.spec;
         specMarkdown = generated.markdown;
@@ -592,6 +600,7 @@ export async function executeTaskPipeline(params: {
             testReport,
           },
           hubProxy,
+          memoryContext,
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

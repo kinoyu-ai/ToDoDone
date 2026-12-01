@@ -24,7 +24,9 @@ Write-Host "[Deploy] Packing source files..."
   --exclude=.env `
   --exclude=.tododone-runner.json `
   --exclude=packages/*/dist `
-  package.json package-lock.json tsconfig.base.json README.md deploy packages scripts
+  --exclude=services/mem0-sidecar/.venv `
+  --exclude=__pycache__ `
+  package.json package-lock.json tsconfig.base.json README.md deploy packages scripts services
 if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
 
 Write-Host "[Deploy] Uploading to ${RemoteHost}:${RemoteDir}..."
@@ -41,7 +43,14 @@ npm install
 npm run build
 mkdir -p ~/.config/systemd/user
 cp deploy/tododone-server.service ~/.config/systemd/user/tododone-server.service
-systemctl --user daemon-reload
+if [ -f deploy/tododone-mem0.service ] && [ -x services/mem0-sidecar/.venv/bin/python ]; then
+  cp deploy/tododone-mem0.service ~/.config/systemd/user/tododone-mem0.service
+  systemctl --user daemon-reload
+  systemctl --user enable tododone-mem0.service
+  systemctl --user restart tododone-mem0.service
+else
+  systemctl --user daemon-reload
+fi
 systemctl --user enable tododone-server.service
 systemctl --user restart tododone-server.service
 sleep 1

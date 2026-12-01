@@ -240,6 +240,7 @@ class ToDoDoneRunner {
           settings: msg.settings,
           mode: msg.mode,
           userFeedback: msg.userFeedback,
+          memoryContext: msg.memoryContext,
           hubProxy: {
             hubHttpBaseUrl: this.getHubHttpBaseUrl(),
             runnerToken: this.config.runnerToken,
@@ -295,30 +296,40 @@ class ToDoDoneRunner {
           break;
         }
         case 'llm_generate_spec': {
-          const { settings, title, memo } = payload as {
+          const { settings, title, memo, memoryContext } = payload as {
             settings: AppSettings;
             title: string;
             memo: string;
+            memoryContext?: string | null;
           };
-          result = await generateSpecWithLocalLlm(settings, title, memo);
+          result = await generateSpecWithLocalLlm(settings, title, memo, undefined, memoryContext);
           break;
         }
         case 'llm_analyze_human_action': {
-          const { settings, projectName, sessionTitle, assistantMessage, recentUserMessage, messageHash } =
-            payload as {
-              settings: AppSettings;
-              projectName: string;
-              sessionTitle?: string | null;
-              assistantMessage: string;
-              recentUserMessage?: string | null;
-              messageHash?: string;
-            };
+          const {
+            settings,
+            projectName,
+            sessionTitle,
+            assistantMessage,
+            recentUserMessage,
+            messageHash,
+            memoryContext,
+          } = payload as {
+            settings: AppSettings;
+            projectName: string;
+            sessionTitle?: string | null;
+            assistantMessage: string;
+            recentUserMessage?: string | null;
+            messageHash?: string;
+            memoryContext?: string | null;
+          };
           result = await analyzeHumanActionWithLocalLlm(settings, {
             projectName,
             sessionTitle,
             assistantMessage,
             recentUserMessage,
             messageHash,
+            memoryContext,
           });
           break;
         }

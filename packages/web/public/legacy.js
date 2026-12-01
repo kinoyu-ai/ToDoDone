@@ -80,7 +80,14 @@
     settingsLoadingModels: false,
     settingsTesting: false,
     settingsSaving: false,
-    settingsTestResult: null
+    settingsTestResult: null,
+    mem0Health: null,
+    mem0Memories: [],
+    mem0Loading: false,
+    mem0Query: '',
+    mem0NewText: '',
+    mem0NewProject: '',
+    mem0Adding: false
   };
 
   var toastTimer = null;
@@ -2046,6 +2053,45 @@
       html.push('</div>');
 
       html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">Mem0 長期メモリ</div>');
+
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="mem0Enabled"' +
+          (sd.mem0Enabled !== false ? ' checked="checked"' : '') +
+          ' />ローカルLLMで Mem0 の記憶（自動学習・参照）を使う'
+      );
+      html.push('</label>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-mem0-url">Mem0 エンドポイント URL</label>');
+      html.push(
+        '<input type="text" id="set-mem0-url" class="form-input mono" data-set-field="mem0BaseUrl" value="' +
+          escapeHtml(sd.mem0BaseUrl || 'http://127.0.0.1:3771') +
+          '" placeholder="http://127.0.0.1:3771" />'
+      );
+      html.push('</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-mem0-uid">User ID</label>');
+      html.push(
+        '<input type="text" id="set-mem0-uid" class="form-input mono" data-set-field="mem0UserId" value="' +
+          escapeHtml(sd.mem0UserId || 'default') +
+          '" placeholder="default" />'
+      );
+      html.push('</div>');
+
+      html.push('<div class="form-group">');
+      html.push('<label class="form-label" for="set-mem0-key">Mem0 API Key（セルフホスト時は空欄）</label>');
+      html.push(
+        '<input type="text" id="set-mem0-key" class="form-input mono" data-set-field="mem0ApiKey" value="' +
+          escapeHtml(sd.mem0ApiKey || '') +
+          '" placeholder="セルフホスト時は不要" />'
+      );
+      html.push('</div>');
+      html.push('</div>');
+
+      html.push('<div class="detail-section">');
       html.push('<div class="detail-label">プロジェクト・Orca 設定</div>');
 
       html.push('<div class="form-group">');
@@ -2104,6 +2150,133 @@
       html.push('</div>');
 
       html.push('</div>');
+    } else if (state.modal.kind === 'memory') {
+      var mh = state.mem0Health;
+      var mems = state.mem0Memories || [];
+      var mProjs = (state.orcaOverview && state.orcaOverview.projects) || [];
+
+      html.push('<div class="modal-head">');
+      html.push('<h2 class="modal-title">Mem0 メモリ</h2>');
+      html.push('<button type="button" class="modal-close" data-action="close-modal">✕</button>');
+      html.push('</div>');
+
+      html.push('<div class="modal-body">');
+
+      html.push(
+        '<div class="autotest-box' + (mh && mh.ok ? ' is-pass' : ' is-bug') + '" style="margin-top:0;">'
+      );
+      html.push(
+        '<div class="autotest-head">' +
+          (mh && mh.ok
+            ? 'Mem0 稼働中 (' + escapeHtml(mh.provider || 'mem0-oss') + ') · ' + escapeHtml(mh.totalMemories || 0) + '件'
+            : mh && mh.enabled === false
+              ? 'Mem0 メモリはオフです'
+              : 'Mem0 接続確認中 / 未接続') +
+          '</div>'
+      );
+      html.push(
+        '<div class="mono" style="font-size:11px;">' +
+          (mh && mh.ok
+            ? 'Embed: ' + escapeHtml(mh.embedderModel || '') + ' · LLM: ' + escapeHtml(mh.llmModel || '')
+            : escapeHtml((mh && mh.error) || '')) +
+          '</div>'
+      );
+      html.push('</div>');
+
+      html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">新しい記憶を追加</div>');
+      html.push('<div class="form-group">');
+      html.push(
+        '<input type="text" id="mem0-new-input" class="form-input" value="' +
+          escapeHtml(state.mem0NewText || '') +
+          '" placeholder="例: iPad mini 1st gen (iOS 9) でも表示できるUIにして" />'
+      );
+      html.push('</div>');
+      html.push('<div class="detail-actions">');
+      html.push('<select id="mem0-proj-select" class="form-select" style="width:auto;max-width:55%;">');
+      html.push('<option value="">全プロジェクト共通</option>');
+      for (i = 0; i < mProjs.length; i++) {
+        if (mProjs[i].name === '~') continue;
+        html.push(
+          '<option value="' +
+            escapeHtml(mProjs[i].name) +
+            '"' +
+            (state.mem0NewProject === mProjs[i].name ? ' selected="selected"' : '') +
+            '>' +
+            escapeHtml(mProjs[i].name) +
+            '</option>'
+        );
+      }
+      html.push('</select>');
+      html.push(
+        '<button type="button" class="action-btn is-primary" data-action="mem0-add"' +
+          (state.mem0Adding || !(mh && mh.ok) ? ' disabled="disabled"' : '') +
+          '>' +
+          (state.mem0Adding ? '保存中...' : '記憶する') +
+          '</button>'
+      );
+      html.push('</div>');
+      html.push('</div>');
+
+      html.push('<div class="detail-section">');
+      html.push('<div class="detail-label">意味検索</div>');
+      html.push('<div class="q-reply-row">');
+      html.push(
+        '<input type="text" id="mem0-search-input" class="q-reply-input" value="' +
+          escapeHtml(state.mem0Query || '') +
+          '" placeholder="関連する記憶を検索..." />'
+      );
+      html.push(
+        '<button type="button" class="q-send-btn" data-action="mem0-search">検索</button>'
+      );
+      html.push('</div>');
+      html.push('</div>');
+
+      html.push('<div class="detail-section">');
+      html.push(
+        '<div class="detail-label">' +
+          (trimStr(state.mem0Query) ? '検索結果' : '保存済みの記憶') +
+          ' (' +
+          mems.length +
+          '件)' +
+          (state.mem0Loading ? ' 読込中...' : '') +
+          '</div>'
+      );
+      if (mems.length === 0 && !state.mem0Loading) {
+        html.push(
+          '<div class="empty-box">記憶がありません。メモの追加や質問への回答、上の入力欄から自動で蓄積されます。</div>'
+        );
+      } else {
+        for (i = 0; i < mems.length; i++) {
+          var mi = mems[i];
+          var mProj = mi.metadata && mi.metadata.project ? mi.metadata.project : '';
+          html.push('<div class="mem-item">');
+          html.push('<div style="min-width:0;-webkit-flex:1;flex:1;">');
+          html.push('<div class="mem-text">' + escapeHtml(mi.memory || '') + '</div>');
+          html.push('<div class="mem-meta mono">');
+          if (mProj) {
+            html.push('<span class="proj-tag">' + escapeHtml(mProj) + '</span>');
+          }
+          if (typeof mi.score === 'number') {
+            html.push('関連度 ' + Math.round(mi.score * 100) + '% ');
+          }
+          if (mi.updatedAt) {
+            html.push(escapeHtml(formatTimeShort(mi.updatedAt)));
+          }
+          html.push('</div>');
+          html.push('</div>');
+          if (mi.id) {
+            html.push(
+              '<button type="button" class="mem-del-btn" data-action="mem0-delete" data-mem-id="' +
+                escapeHtml(mi.id) +
+                '">削除</button>'
+            );
+          }
+          html.push('</div>');
+        }
+      }
+      html.push('</div>');
+      html.push('</div>');
     }
 
     var nextModalHtml = html.join('');
@@ -2124,6 +2297,41 @@
     renderHeader();
     renderBoard(force);
     renderModal(force);
+  }
+
+  function loadMem0Health() {
+    apiRequest('GET', '/api/memories/health', null, function (err, data) {
+      if (!err && data && data.health) {
+        state.mem0Health = data.health;
+        var badge = document.getElementById('mem0-count');
+        if (badge) {
+          badge.innerHTML = data.health.ok ? String(data.health.totalMemories || 0) : '';
+        }
+      }
+    });
+  }
+
+  function loadMem0Memories(query) {
+    state.mem0Loading = true;
+    renderModal(true);
+    var url = '/api/memories?limit=80';
+    if (query && trimStr(query)) {
+      url += '&q=' + encodeURIComponent(trimStr(query));
+    }
+    apiRequest('GET', url, null, function (err, data) {
+      state.mem0Loading = false;
+      if (err) {
+        showToast(err.message, true);
+      } else if (data) {
+        state.mem0Health = data.health || state.mem0Health;
+        state.mem0Memories = data.memories || [];
+        var badge = document.getElementById('mem0-count');
+        if (badge && state.mem0Health) {
+          badge.innerHTML = state.mem0Health.ok ? String(state.mem0Health.totalMemories || 0) : '';
+        }
+      }
+      renderModal(true);
+    });
   }
 
   // --- API Actions ---
@@ -2418,11 +2626,18 @@
     var projectSelect = document.getElementById('project-select');
     var btnAdd = document.getElementById('btn-add');
     var btnAuto = document.getElementById('btn-auto');
+    var btnMemory = document.getElementById('btn-memory');
     var btnTheme = document.getElementById('btn-theme');
     var btnRefresh = document.getElementById('btn-refresh');
     var btnSettings = document.getElementById('btn-settings');
     var runnerPill = document.getElementById('runner-pill');
     var backdrop = document.getElementById('modal-backdrop');
+
+    function openMemoryModal() {
+      state.modal = { kind: 'memory' };
+      renderModal(true);
+      loadMem0Memories(state.mem0Query);
+    }
 
     function openSettingsModal() {
       var s = state.settings || {};
@@ -2434,13 +2649,18 @@
         projectsRootDir: s.projectsRootDir || 'D:\\AI\\Projects',
         defaultAgent: s.defaultAgent || 'antigravity',
         autoStartLmStudio: s.autoStartLmStudio !== false,
-        githubAutoCreate: s.githubAutoCreate !== false
+        githubAutoCreate: s.githubAutoCreate !== false,
+        mem0Enabled: s.mem0Enabled !== false,
+        mem0BaseUrl: s.mem0BaseUrl || 'http://127.0.0.1:3771',
+        mem0UserId: s.mem0UserId || 'default',
+        mem0ApiKey: s.mem0ApiKey || ''
       };
       state.settingsTestResult = null;
       state.modal = { kind: 'settings' };
       renderModal(true);
     }
 
+    if (btnMemory) btnMemory.addEventListener('click', openMemoryModal);
     if (btnSettings) btnSettings.addEventListener('click', openSettingsModal);
     if (runnerPill) {
       runnerPill.style.cursor = 'pointer';
@@ -2515,6 +2735,14 @@
         state.modalFeedbackDraft = t.value;
         return;
       }
+      if (t.id === 'mem0-new-input') {
+        state.mem0NewText = t.value;
+        return;
+      }
+      if (t.id === 'mem0-search-input') {
+        state.mem0Query = t.value;
+        return;
+      }
       var setField = t.getAttribute && t.getAttribute('data-set-field');
       if (setField && state.settingsDraft) {
         state.settingsDraft[setField] = t.value;
@@ -2528,7 +2756,12 @@
 
     document.addEventListener('change', function (e) {
       var t = e.target;
-      if (!t || !t.getAttribute || !state.settingsDraft) return;
+      if (!t) return;
+      if (t.id === 'mem0-proj-select') {
+        state.mem0NewProject = t.value || '';
+        return;
+      }
+      if (!t.getAttribute || !state.settingsDraft) return;
       var setField = t.getAttribute('data-set-field');
       if (setField) {
         state.settingsDraft[setField] = t.value;
@@ -2826,7 +3059,52 @@
           }
           state.modal = null;
           showToast('設定を保存しました', false);
+          loadMem0Health();
           renderAll(true);
+        });
+      } else if (action === 'mem0-add') {
+        var memText = trimStr(state.mem0NewText);
+        if (!memText || state.mem0Adding) return;
+        state.mem0Adding = true;
+        renderModal(true);
+        apiRequest(
+          'POST',
+          '/api/memories',
+          {
+            text: memText,
+            project: state.mem0NewProject || undefined,
+            infer: false
+          },
+          function (err, res) {
+            state.mem0Adding = false;
+            if (err) {
+              showToast(err.message, true);
+              renderModal(true);
+              return;
+            }
+            state.mem0NewText = '';
+            if (res && res.health) {
+              state.mem0Health = res.health;
+            }
+            showToast('Mem0 に記憶を追加しました', false);
+            loadMem0Memories(state.mem0Query);
+          }
+        );
+      } else if (action === 'mem0-search') {
+        loadMem0Memories(state.mem0Query);
+      } else if (action === 'mem0-delete') {
+        var delMemId = btn.getAttribute('data-mem-id');
+        if (!delMemId) return;
+        apiRequest('DELETE', '/api/memories/' + encodeURIComponent(delMemId), null, function (err, res) {
+          if (err) {
+            showToast(err.message, true);
+            return;
+          }
+          if (res && res.health) {
+            state.mem0Health = res.health;
+          }
+          showToast('記憶を削除しました', false);
+          loadMem0Memories(state.mem0Query);
         });
       } else if (action === 'close-modal') {
         state.modal = null;
@@ -2954,6 +3232,7 @@
   updateThemeButton();
   bindEvents();
   loadBootstrap(true);
+  loadMem0Health();
   connectWs();
   pollTimer = setInterval(function () {
     if (!state.wsConnected) {

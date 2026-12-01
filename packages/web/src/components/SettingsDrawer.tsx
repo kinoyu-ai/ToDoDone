@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Brain,
   CheckCircle2,
   Cpu,
   FolderGit2,
@@ -369,6 +370,83 @@ export function SettingsDrawer({
                     </p>
                   </div>
                 )}
+              </div>
+            </div>
+          </section>
+
+          {/* Mem0 Memory Engine */}
+          <section className="space-y-3">
+            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--ink)]">
+              <Brain className="h-4 w-4 text-[var(--ink-2)]" strokeWidth={1.75} />
+              <span>Mem0 長期メモリ</span>
+            </div>
+
+            <div className="space-y-3.5 rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4">
+              <label className="flex items-center gap-2.5 text-[13px] font-medium text-[var(--ink)]">
+                <input
+                  type="checkbox"
+                  checked={draft.mem0Enabled}
+                  onChange={(e) => update('mem0Enabled', e.target.checked)}
+                  className="h-4 w-4 accent-[var(--ink)]"
+                />
+                <span>ローカルLLMで Mem0 の記憶（自動学習・関連記憶の参照）を使う</span>
+              </label>
+
+              <div>
+                <label className="mb-1.5 block text-[12px] font-medium text-[var(--ink-2)]">
+                  Mem0 エンドポイント URL
+                </label>
+                <input
+                  type="text"
+                  value={draft.mem0BaseUrl}
+                  onChange={(e) => update('mem0BaseUrl', e.target.value)}
+                  placeholder="http://127.0.0.1:3771"
+                  className="font-mono-data h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                />
+                <p className="mt-1 text-[11.5px] text-[var(--ink-3)]">
+                  既定は intel-server-LZ 上のセルフホスト Mem0 OSS（<code className="font-mono-data">http://127.0.0.1:3771</code>）です。
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
+                    User ID
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.mem0UserId}
+                    onChange={(e) => update('mem0UserId', e.target.value)}
+                    placeholder="default"
+                    className="font-mono-data h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
+                    参照する記憶数（上限）
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="20"
+                    value={draft.mem0MaxResults}
+                    onChange={(e) => update('mem0MaxResults', Number(e.target.value))}
+                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
+                  Mem0 API Key（セルフホスト時は空欄でOK / Cloud 利用時のみ入力）
+                </label>
+                <input
+                  type="password"
+                  value={draft.mem0ApiKey}
+                  onChange={(e) => update('mem0ApiKey', e.target.value)}
+                  placeholder="セルフホスト時は不要"
+                  className="h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                />
               </div>
             </div>
           </section>

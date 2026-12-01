@@ -8,6 +8,7 @@ import type {
   HumanActionKind,
   HumanActionPlan,
   HumanActionStep,
+  Mem0MemoryItem,
   OrcaOverview,
   ProjectTestabilityInfo,
   SpecDocument,
@@ -16,6 +17,31 @@ import type {
   TriageAction,
   TriageDecision,
 } from './types.js';
+
+export function formatMem0ContextBlock(memories: Mem0MemoryItem[], maxItems = 6): string {
+  if (!Array.isArray(memories) || memories.length === 0) return '';
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const item of memories) {
+    const text = (item?.memory ?? '').trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const proj =
+      item.metadata && typeof item.metadata.project === 'string' && item.metadata.project.trim()
+        ? `[${item.metadata.project.trim()}] `
+        : '';
+    unique.push(`- ${proj}${text.slice(0, 260)}`);
+    if (unique.length >= maxItems) break;
+  }
+  if (unique.length === 0) return '';
+  return [
+    '## 過去の記憶 (Mem0 — ユーザーの好み・前提・過去のやり取り)',
+    ...unique,
+    '※ 上記の記憶と矛盾しないよう配慮しつつ、今回の最新メッセージ・依頼内容を最優先してください。',
+  ].join('\n');
+}
 
 export interface ReviewEvidence {
   iteration: number;
@@ -256,8 +282,15 @@ export function buildSpecSystemPrompt(): string {
   ].join('\n');
 }
 
-export function buildSpecUserPrompt(title: string, memo: string): string {
+export function buildSpecUserPrompt(
+  title: string,
+  memo: string,
+  memoryContext?: string | null,
+): string {
   const lines = ['以下のユーザーメモをもとに、技術的指定を含まない純粋なプロダクト仕様書をJSONで作成してください。'];
+  if (memoryContext?.trim()) {
+    lines.push('', memoryContext.trim());
+  }
   if (title.trim()) {
     lines.push('', `タイトル案: ${title.trim()}`);
   }
@@ -384,7 +417,11 @@ export function buildSpecReviewSystemPrompt(): string {
   ].join('\n');
 }
 
-export function buildSpecReviewUserPrompt(spec: SpecDocument, evidence: ReviewEvidence): string {
+export function buildSpecReviewUserPrompt(
+  spec: SpecDocument,
+  evidence: ReviewEvidence,
+  memoryContext?: string | null,
+): string {
   const { testReport, agentSummary, iteration } = evidence;
 
   const commandsBlock =
@@ -417,6 +454,7 @@ export function buildSpecReviewUserPrompt(spec: SpecDocument, evidence: ReviewEv
 
   return [
     `# 評価対象: ${spec.title} (イテレーション ${iteration})`,
+    memoryContext?.trim() ? `\n${memoryContext.trim()}` : '',
     '',
     '## 元の仕様書',
     `概要: ${spec.summary}`,
@@ -613,9 +651,11 @@ export function buildMemoUpdateUserPrompt(
   title: string,
   previousMemo: string,
   updatedMemo: string,
+  memoryContext?: string | null,
 ): string {
   return [
     `# 対象: ${title}`,
+    memoryContext?.trim() ? `\n${memoryContext.trim()}` : '',
     '',
     '## 以前のメモ',
     previousMemo.trim() || '(なし)',
@@ -624,7 +664,9 @@ export function buildMemoUpdateUserPrompt(
     updatedMemo.trim(),
     '',
     '追加・変更された仕様要望を抽出し、JSONで返してください。',
-  ].join('\n');
+  ]
+    .filter((v, idx) => idx === 0 || v !== '')
+    .join('\n');
 }
 
 /**
@@ -740,6 +782,7 @@ export interface HumanActionAnalysisInput {
   sessionTitle?: string | null;
   assistantMessage: string;
   recentUserMessage?: string | null;
+  memoryContext?: string | null;
 }
 
 /**
@@ -787,6 +830,7 @@ export function buildHumanActionAnalysisUserPrompt(input: HumanActionAnalysisInp
   const lines = [
     `プロジェクト名: ${input.projectName || '未分類'}`,
     input.sessionTitle ? `セッション題名: ${input.sessionTitle}` : '',
+    input.memoryContext?.trim() ? `\n${input.memoryContext.trim()}` : '',
     input.recentUserMessage
       ? `\n## 直前の依頼者の発言（参考）\n${input.recentUserMessage.slice(0, 600)}`
       : '',
@@ -1115,6 +1159,7 @@ export interface AutoTestBugEvalInput {
   assistantMessage: string;
   focusCheck?: string;
   testReport: TestReport;
+  memoryContext?: string | null;
 }
 
 /**
@@ -1166,6 +1211,7 @@ export function buildAutoTestBugReportUserPrompt(input: AutoTestBugEvalInput): s
     `プロジェクト名: ${input.projectName}`,
     input.sessionTitle ? `セッション題名: ${input.sessionTitle}` : '',
     input.focusCheck ? `注目ポイント: ${input.focusCheck}` : '',
+    input.memoryContext?.trim() ? `\n${input.memoryContext.trim()}` : '',
     input.recentUserMessage ? `\n## 依頼内容（抜粋）\n${input.recentUserMessage.slice(0, 600)}` : '',
     `\n## Orcaの実装報告（抜粋）\n${input.assistantMessage.slice(0, 1200)}`,
     `\n## 自動テスト結果 (overallPassed=${testReport.overallPassed})`,

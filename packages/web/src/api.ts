@@ -5,6 +5,8 @@ import type {
   HumanActionPlan,
   LlmModelInfo,
   LlmTestResult,
+  Mem0HealthStatus,
+  Mem0MemoryItem,
   OrcaOverview,
   OrcaSendMessageResult,
   OrcaSessionTranscript,
@@ -163,6 +165,26 @@ export const api = {
         body: JSON.stringify({ worktreeId, agent, prompt }),
       },
     ),
+  getMem0Health: () => request<{ health: Mem0HealthStatus }>('/api/memories/health'),
+  getMemories: (q?: string, limit = 80) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (q && q.trim()) params.set('q', q.trim());
+    return request<{ health: Mem0HealthStatus; memories: Mem0MemoryItem[] }>(
+      `/api/memories?${params.toString()}`,
+    );
+  },
+  addMemory: (input: { text: string; project?: string; infer?: boolean }) =>
+    request<{ ok: boolean; results: Mem0MemoryItem[]; health: Mem0HealthStatus }>('/api/memories', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  deleteMemory: (memoryId: string) =>
+    request<{ ok: boolean; health: Mem0HealthStatus }>(
+      `/api/memories/${encodeURIComponent(memoryId)}`,
+      { method: 'DELETE' },
+    ),
+  clearMemories: () =>
+    request<{ ok: boolean; health: Mem0HealthStatus }>('/api/memories', { method: 'DELETE' }),
 };
 
 export function getUiWsUrl(): string {

@@ -1,0 +1,21 @@
+[Unit]
+Description=ToDoDone Mem0 Memory Sidecar (Self-Hosted Mem0 OSS + Qdrant + FastEmbed)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ToDoDone/services/mem0-sidecar
+Environment=MEM0_HOST=127.0.0.1
+Environment=MEM0_PORT=3771
+Environment=MEM0_DATA_DIR=%h/ToDoDone/data
+Environment=MEM0_LLM_BASE_URL=http://127.0.0.1:8083/v1
+Environment=MEM0_LLM_MODEL=inkling-2-mini
+Environment=MEM0_TELEMETRY=False
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/ToDoDone/services/mem0-sidecar/.venv/bin/python %h/ToDoDone/services/mem0-sidecar/server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

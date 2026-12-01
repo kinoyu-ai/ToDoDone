@@ -187,6 +187,11 @@ export interface AppSettings {
   autoStartLmStudio: boolean;
   autoDetectEnabled: boolean;
   autoDetectDelaySeconds: number;
+  mem0Enabled: boolean;
+  mem0BaseUrl: string;
+  mem0ApiKey: string;
+  mem0UserId: string;
+  mem0MaxResults: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -205,7 +210,34 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoStartLmStudio: true,
   autoDetectEnabled: true,
   autoDetectDelaySeconds: 4,
+  mem0Enabled: true,
+  mem0BaseUrl: 'http://127.0.0.1:3771',
+  mem0ApiKey: '',
+  mem0UserId: 'default',
+  mem0MaxResults: 6,
 };
+
+export interface Mem0MemoryItem {
+  id: string;
+  memory: string;
+  score?: number | null;
+  userId?: string | null;
+  agentId?: string | null;
+  metadata?: Record<string, unknown>;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface Mem0HealthStatus {
+  ok: boolean;
+  enabled: boolean;
+  provider: string;
+  baseUrl: string;
+  embedderModel?: string;
+  llmModel?: string;
+  totalMemories: number;
+  error?: string | null;
+}
 
 export type ProjectSelectionMode = 'new' | 'existing';
 
@@ -478,7 +510,14 @@ export type RunTaskMode =
 
 export type ServerToRunnerMessage =
   | { type: 'welcome'; serverTime: string }
-  | { type: 'run_task'; task: Task; settings: AppSettings; mode: RunTaskMode; userFeedback?: string }
+  | {
+      type: 'run_task';
+      task: Task;
+      settings: AppSettings;
+      mode: RunTaskMode;
+      userFeedback?: string;
+      memoryContext?: string | null;
+    }
   | { type: 'cancel_task'; taskId: string }
   | { type: 'rpc_request'; requestId: string; method: RunnerRpcMethod; payload: unknown };
 
