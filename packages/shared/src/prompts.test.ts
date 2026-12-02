@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAutoSelectOptionUserPrompt,
+  buildDistillConversationsUserPrompt,
+  buildImprovementProposalsUserPrompt,
   buildSpecUserPrompt,
   extractHumanActionHeuristic,
   extractJsonObject,
   extractQuestionFromMessage,
   formatMem0ContextBlock,
+  normalizeAutoOptionSelection,
   normalizeAutoTestEvaluation,
   normalizeAutoTestJudgment,
+  normalizeDistilledFacts,
   normalizeHumanActionPlan,
+  normalizeImprovementProposals,
   normalizeSpecDocument,
   normalizeSpecFeedback,
   normalizeTriageDecision,
@@ -202,4 +208,125 @@ test('formatMem0ContextBlock deduplicates memories and injects into spec prompt'
   const prompt = buildSpecUserPrompt('メモアプリ', 'シンプルなUIで作って', ctx);
   assert.match(prompt, /過去の記憶 \(Mem0/);
   assert.match(prompt, /シンプルなUIで作って/);
+});
+
+test('normalizeDistilledFacts deduplicates and validates categories', () => {
+  const facts = normalizeDistilledFacts({
+    facts: [
+      { memory: 'iPad mini 1st gen (iOS 9) で動くUIを重視する', category: 'preference', project: 'ToDoDone', confidence: 92 },
+      { memory: 'iPad mini 1st gen (iOS 9) で動くUIを重視する', category: 'preference', project: 'ToDoDone', confidence: 80 },
+      { memory: 'intel-server-LZ 上で ToDoDone と Mem0 を常駐運用している', category: 'environment', project: 'ToDoDone', confidence: 110 },
+      { memory: '短すぎ', category: 'invalid' },
+    ],
+  });
+  assert.equal(facts.length, 2);
+  assert.equal(facts[0].category, 'preference');
+  assert.equal(facts[1].confidence, 100);
+  const prompt = buildDistillConversationsUserPrompt([
+    {
+      id: 'ag-cli:1',
+      source: 'antigravity_cli',
+      project: 'ToDoDone',
+      title: 'テスト会話',
+      updatedAt: '2026-12-02T00:00:00Z',
+      contentHash: 'abc',
+      turnCount: 2,
+      turns: [{ role: 'user', text: '自動でテストしてほしい' }],
+    },
+  ]);
+  assert.match(prompt, /ToDoDone/);
+  assert.match(prompt, /自動でテストしてほしい/);
+});
+
+test('normalizeImprovementProposals enforces >=2 options and avoids duplicate titles', () => {
+  const drafts = normalizeImprovementProposals(
+    {
+      proposals: [
+        {
+          projectName: 'ToDoDone',
+          title: '既存の改善案',
+          category: 'ux',
+          problem: '重複なので除外されるべき',
+          options: [{ id: 'a', label: '案A', summary: '説明A', pros: '利点', cons: '欠点', specInstruction: '指示A' }],
+        },
+        {
+          projectName: 'ToDoDone',
+          title: '改善案の自動提案ボードを追加',
+          category: 'automation',
+          problem: 'Mem0の記憶を活かして先回りで改善提案を出したい',
+          memoryBasis: ['人間アクションを減らしたい'],
+          options: [
+            { id: 'opt-1', label: '一覧に表示してワンタップ実行', summary: '改善案と自動選択結果を表示する', pros: '安全', cons: '手動承認1回', specInstruction: '改善案タブを作る' },
+          ],
+        },
+      ],
+    },
+    EMPTY_ORCA_OVERVIEW,
+    ['既存の改善案'],
+  );
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].title, '改善案の自動提案ボードを追加');
+  assert.ok(drafts[0].options.length >= 2);
+  const prompt = buildImprovementProposalsUserPrompt({
+    memories: [{ id: 'm1', memory: '確認なしで自動テストしたい' }],
+    overview: EMPTY_ORCA_OVERVIEW,
+    existingTitles: ['既存の改善案'],
+  });
+  assert.match(prompt, /確認なしで自動テストしたい/);
+});
+
+test('normalizeAutoOptionSelection enforces physical device_action safety guard', () => {
+  const deviceResult = normalizeAutoOptionSelection(
+    {
+      canAutoSelect: true,
+      selectedIndex: 0,
+      confidence: 95,
+      reason: '自動で進めたい',
+      memoryBasis: ['自動化が好き'],
+    },
+    {
+      mode: 'orca_question',
+      projectName: 'tello-custom',
+      headline: 'Telloの電源オン',
+      contextSummary: 'ドローンの電源を入れてください',
+      actionKind: 'device_action',
+      options: [
+        { label: '電源を入れた', recommended: true },
+        { label: '後でやる' },
+      ],
+    },
+  );
+  assert.equal(deviceResult.canAutoSelect, false);
+  assert.ok(deviceResult.safetyNote);
+
+  const proposalResult = normalizeAutoOptionSelection(
+    {
+      canAutoSelect: false,
+      selectedIndex: 99,
+      confidence: 88,
+      reason: 'おすすめ案に合致',
+      memoryBasis: ['シンプルUI好み'],
+    },
+    {
+      mode: 'proposal',
+      projectName: 'ToDoDone',
+      headline: 'UI改善',
+      contextSummary: 'テスト',
+      options: [
+        { id: 'opt-1', label: '案1' },
+        { id: 'opt-2', label: '案2', recommended: true },
+      ],
+    },
+  );
+  assert.equal(proposalResult.canAutoSelect, true);
+  assert.equal(proposalResult.selectedIndex, 1);
+  assert.equal(proposalResult.selectedOptionId, 'opt-2');
+  const prompt = buildAutoSelectOptionUserPrompt({
+    mode: 'proposal',
+    projectName: 'ToDoDone',
+    headline: 'UI改善',
+    contextSummary: 'テスト',
+    options: [{ id: 'opt-1', label: '案1' }],
+  });
+  assert.match(prompt, /改善案の選択肢自動決定/);
 });

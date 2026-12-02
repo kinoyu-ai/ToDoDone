@@ -12,12 +12,16 @@ import type {
   ServerToRunnerMessage,
 } from '@tododone/shared';
 import { checkGhReady } from './git.js';
+import { scanLocalConversations } from './distiller.js';
 import {
   analyzeHumanActionWithLocalLlm,
+  distillConversationsWithLocalLlm,
   evaluateAutoTestWithLocalLlm,
+  generateProposalsWithLocalLlm,
   generateSpecWithLocalLlm,
   judgeAutoTestWithLocalLlm,
   listLlmModels,
+  selectOptionWithLocalLlm,
   testLlmFromRunner,
 } from './llm.js';
 import { inspectProjectTestability, runAutomatedVerification } from './tester.js';
@@ -357,6 +361,42 @@ class ToDoDoneRunner {
             testReport: import('@tododone/shared').TestReport;
           };
           result = await evaluateAutoTestWithLocalLlm(settings, input);
+          break;
+        }
+        case 'llm_distill_conversations': {
+          const { settings, conversations } = payload as {
+            settings: AppSettings;
+            conversations: import('@tododone/shared').DistillableConversation[];
+          };
+          result = await distillConversationsWithLocalLlm(settings, conversations);
+          break;
+        }
+        case 'llm_generate_proposals': {
+          const { settings, ...input } = payload as {
+            settings: AppSettings;
+          } & import('@tododone/shared').ImprovementProposalGenerationInput;
+          result = await generateProposalsWithLocalLlm(settings, input);
+          break;
+        }
+        case 'llm_select_option': {
+          const { settings, ...input } = payload as {
+            settings: AppSettings;
+          } & import('@tododone/shared').AutoSelectOptionInput;
+          result = await selectOptionWithLocalLlm(settings, input);
+          break;
+        }
+        case 'conversations_scan': {
+          const opts = (payload as {
+            maxConversations?: number;
+            maxTurnsPerConversation?: number;
+            includeOrca?: boolean;
+          }) ?? {};
+          result = await scanLocalConversations({
+            maxConversations: opts.maxConversations ?? 80,
+            maxTurnsPerConversation: opts.maxTurnsPerConversation ?? 20,
+            includeOrca: opts.includeOrca !== false,
+            orcaOverview: this.latestOverview ?? null,
+          });
           break;
         }
         case 'project_inspect_testability': {

@@ -29,6 +29,7 @@
 		679D7223C553ACB4FF1B7D0B /* QuickCaptureSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8472885BC3665C0DADB8F4DC /* QuickCaptureSheet.swift */; };
 		D59E8C2BAB18A08B98EBA006 /* AddMemorySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAC2F241FA2843D530EB88DD /* AddMemorySheet.swift */; };
 		770BB68DDED1BAF873616374 /* MemoryTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99A673E4EC66081CAB5DB6D /* MemoryTabView.swift */; };
+		A1B2C3D4E5F60718293A4B5C /* ImprovementsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6E5D4C3B2A1908172635445 /* ImprovementsTabView.swift */; };
 		F901280620B7086EA31B6B2D /* SettingsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17AC9BC9FA58EB0D206B4223 /* SettingsTabView.swift */; };
 		9FB6CA93E7E76A671E6CC843 /* AutoTestDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42D904DCDCB5F955D845C31 /* AutoTestDetailSheet.swift */; };
 		2B6B95B5B8DF9928C052BAEA /* AutoTestTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AEE072FFF7F76BEC0ED7F07 /* AutoTestTabView.swift */; };
@@ -71,6 +72,7 @@
 		8472885BC3665C0DADB8F4DC /* QuickCaptureSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureSheet.swift; sourceTree = "<group>"; };
 		AAC2F241FA2843D530EB88DD /* AddMemorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddMemorySheet.swift; sourceTree = "<group>"; };
 		D99A673E4EC66081CAB5DB6D /* MemoryTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryTabView.swift; sourceTree = "<group>"; };
+		F6E5D4C3B2A1908172635445 /* ImprovementsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImprovementsTabView.swift; sourceTree = "<group>"; };
 		17AC9BC9FA58EB0D206B4223 /* SettingsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTabView.swift; sourceTree = "<group>"; };
 		E42D904DCDCB5F955D845C31 /* AutoTestDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTestDetailSheet.swift; sourceTree = "<group>"; };
 		3AEE072FFF7F76BEC0ED7F07 /* AutoTestTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTestTabView.swift; sourceTree = "<group>"; };
@@ -215,6 +217,7 @@
 			isa = PBXGroup;
 			children = (
 				AAC2F241FA2843D530EB88DD /* AddMemorySheet.swift */,
+				F6E5D4C3B2A1908172635445 /* ImprovementsTabView.swift */,
 				D99A673E4EC66081CAB5DB6D /* MemoryTabView.swift */,
 			);
 			path = Memory;
@@ -367,6 +370,7 @@
 				679D7223C553ACB4FF1B7D0B /* QuickCaptureSheet.swift in Sources */,
 				D59E8C2BAB18A08B98EBA006 /* AddMemorySheet.swift in Sources */,
 				770BB68DDED1BAF873616374 /* MemoryTabView.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* ImprovementsTabView.swift in Sources */,
 				F901280620B7086EA31B6B2D /* SettingsTabView.swift in Sources */,
 				9FB6CA93E7E76A671E6CC843 /* AutoTestDetailSheet.swift in Sources */,
 				2B6B95B5B8DF9928C052BAEA /* AutoTestTabView.swift in Sources */,

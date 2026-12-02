@@ -214,7 +214,7 @@ export async function listMem0Memories(
   if (!settings.mem0Enabled) return [];
   const baseUrl = normalizeBaseUrl(settings.mem0BaseUrl);
   const userId = resolveUserId(settings);
-  const limit = Math.max(1, Math.min(200, opts.limit ?? 100));
+  const limit = Math.max(1, Math.min(1000, opts.limit ?? 200));
 
   const params = new URLSearchParams({
     user_id: userId,

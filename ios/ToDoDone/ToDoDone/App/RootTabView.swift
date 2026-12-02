@@ -2,12 +2,13 @@ import SwiftUI
 
 enum AppTab: Hashable {
     case home
+    case improvements
     case tests
     case memory
     case settings
 }
 
-/// Top-level native 4-tab iPhone shell (`ホーム` / `テスト` / `記憶` / `設定`)
+/// Top-level native 5-tab iPhone shell (`ホーム` / `改善案` / `テスト` / `記憶` / `設定`)
 /// with live tab badges and a quiet top toast banner.
 struct RootTabView: View {
     @Environment(AppStore.self) private var store
@@ -22,6 +23,13 @@ struct RootTabView: View {
                     }
                     .tag(AppTab.home)
                     .badge(store.pendingAttentionCount)
+
+                ImprovementsTabView()
+                    .tabItem {
+                        Label("改善案", systemImage: "sparkles")
+                    }
+                    .tag(AppTab.improvements)
+                    .badge(store.activeProposalCount)
 
                 AutoTestTabView()
                     .tabItem {

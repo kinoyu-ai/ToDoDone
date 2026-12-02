@@ -15,14 +15,18 @@ import {
   Search,
   Send,
   Settings,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
 import {
   ACTIVE_TASK_STATUSES,
   DEFAULT_SETTINGS,
+  EMPTY_AUTONOMY_OVERVIEW,
   EMPTY_ORCA_OVERVIEW,
   type AppSettings,
+  type AutoDecisionRecord,
+  type AutonomyOverview,
   type AutoTestResult,
   type CreateTaskInput,
   type Mem0HealthStatus,
@@ -36,6 +40,7 @@ import {
   type UiWsMessage,
 } from '@tododone/shared';
 import { api, getUiWsUrl } from './api';
+import { AutonomyPanel } from './components/AutonomyPanel';
 import { MemoryDrawer } from './components/MemoryDrawer';
 import { OrcaSessionPanel, orcaStateTone } from './components/OrcaSessionPanel';
 import { QuestionDrawer } from './components/QuestionDrawer';
@@ -44,7 +49,7 @@ import { SettingsDrawer } from './components/SettingsDrawer';
 import { TaskDetail } from './components/TaskDetail';
 import { STATUS_META, formatRelativeTime } from './statusMeta';
 
-type BoardFilter = 'all' | 'question' | 'active' | 'tests' | 'done';
+type BoardFilter = 'all' | 'question' | 'active' | 'tests' | 'improvements' | 'done';
 type ThemeMode = 'light' | 'dark';
 
 function formatTimeShort(iso?: string | null): string {
@@ -169,6 +174,7 @@ function readInitialTheme(): ThemeMode {
 export function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [orcaOverview, setOrcaOverview] = useState<OrcaOverview>(EMPTY_ORCA_OVERVIEW);
+  const [autonomy, setAutonomy] = useState<AutonomyOverview>(EMPTY_AUTONOMY_OVERVIEW);
   const [runner, setRunner] = useState<RunnerStatus>(EMPTY_RUNNER);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [wsConnected, setWsConnected] = useState(false);
@@ -297,6 +303,7 @@ export function App() {
               setRunner(msg.runner);
               setSettings(msg.settings);
               if (msg.orcaOverview) setOrcaOverview(msg.orcaOverview);
+              if (msg.autonomy) setAutonomy(msg.autonomy);
               break;
             }
             case 'task_updated': {
@@ -348,6 +355,15 @@ export function App() {
               break;
             case 'settings_updated':
               setSettings(msg.settings);
+              break;
+            case 'autonomy_updated':
+              setAutonomy(msg.autonomy);
+              if (!msg.autonomy.distillation.running) {
+                api
+                  .getMem0Health()
+                  .then((r) => setMem0Health(r.health))
+                  .catch(() => {});
+              }
               break;
           }
         } catch {
@@ -728,6 +744,107 @@ export function App() {
     }
   };
 
+  const activeProposalCount = useMemo(
+    () =>
+      autonomy.proposals.filter(
+        (p) => p.status !== 'dismissed' && p.status !== 'applied',
+      ).length,
+    [autonomy.proposals],
+  );
+
+  const handleTriggerDistillation = useCallback(
+    async (force = false) => {
+      try {
+        const res = await api.triggerDistillation({
+          force,
+          autoProposeAfter: true,
+          wait: false,
+        });
+        if (res.autonomy) setAutonomy(res.autonomy);
+        showToast('Orca / Antigravity 対話の Mem0 蒸留を開始しました');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleGenerateProposals = useCallback(async () => {
+    try {
+      const res = await api.generateProposals({ count: 3, wait: false });
+      if (res.autonomy) setAutonomy(res.autonomy);
+      showToast('Mem0 の記憶から改善案と自動選択を生成しています…');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }, [showToast]);
+
+  const handleSelectProposalOption = useCallback(
+    async (proposalId: string, optionId: string) => {
+      try {
+        const res = await api.selectProposalOption(proposalId, optionId);
+        setAutonomy(res.autonomy);
+        showToast('選択案を切り替えました');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleExecuteProposal = useCallback(
+    async (proposalId: string) => {
+      try {
+        const res = await api.executeProposal(proposalId);
+        setAutonomy(res.autonomy);
+        showToast(`「${res.proposal.title}」を Orca 実行キューに追加しました`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDismissProposal = useCallback(
+    async (proposalId: string) => {
+      try {
+        const res = await api.dismissProposal(proposalId);
+        setAutonomy(res.autonomy);
+        showToast('改善案を見送りました');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteProposal = useCallback(
+    async (proposalId: string) => {
+      try {
+        const res = await api.deleteProposal(proposalId);
+        setAutonomy(res.autonomy);
+        showToast('改善案を削除しました');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleSendAutoDecision = useCallback(
+    async (decision: AutoDecisionRecord) => {
+      try {
+        const res = await api.autoSelectOrcaSession(decision.sessionId, true);
+        if (res.autonomy) setAutonomy(res.autonomy);
+        if (res.overview) setOrcaOverview(res.overview);
+        showToast(`「${decision.selectedLabel ?? '選択案'}」を Orca へ送信しました`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+      }
+    },
+    [showToast],
+  );
+
   return (
     <div className="min-h-full bg-[var(--bg-ground)] text-[var(--ink)]">
       {/* Sticky Minimal Top Bar */}
@@ -988,6 +1105,67 @@ export function App() {
           </span>
         </button>
 
+        {/* 2.6 Mem0 Auto-Improvement & Auto-Selection Summary Strip */}
+        {(activeProposalCount > 0 ||
+          autonomy.distillation.running ||
+          autonomy.generatingProposals ||
+          autonomy.autoDecisions.length > 0) && (
+          <button
+            type="button"
+            onClick={() => setFilter((prev) => (prev === 'improvements' ? 'all' : 'improvements'))}
+            className="flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-colors"
+            style={
+              autonomy.distillation.running || autonomy.generatingProposals
+                ? {
+                    backgroundColor: 'var(--live-bg)',
+                    borderColor: 'var(--live-border)',
+                    color: 'var(--ink)',
+                  }
+                : {
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--ink)',
+                  }
+            }
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-bold">
+                {autonomy.distillation.running || autonomy.generatingProposals ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: 'var(--live)' }} />
+                ) : (
+                  <Sparkles className="h-4 w-4 shrink-0" style={{ color: 'var(--live)' }} />
+                )}
+                <span>
+                  {autonomy.distillation.running
+                    ? `Orca / Antigravity 対話を Mem0 に蒸留中 (${autonomy.distillation.processedCount}件 · +${autonomy.distillation.memoriesAdded}記憶)`
+                    : autonomy.generatingProposals
+                      ? 'Mem0 の記憶から改善案と自動選択を生成中...'
+                      : `Mem0 自律改善案 ${activeProposalCount}件（選択肢 自動選択済）`}
+                </span>
+              </div>
+              <p className="mt-0.5 truncate text-[12px] text-[var(--ink-2)]">
+                {(() => {
+                  const latest = autonomy.proposals.find(
+                    (p) => p.status !== 'dismissed',
+                  );
+                  if (latest) {
+                    const opt = latest.options.find((o) => o.id === latest.selectedOptionId);
+                    return `最新: [${latest.projectName}] ${latest.title}${opt ? ` → 自動選択: ${opt.label}` : ''}`;
+                  }
+                  if (autonomy.autoDecisions.length > 0) {
+                    const dec = autonomy.autoDecisions[0];
+                    return `自動選択ログ: [${dec.projectName}] ${dec.selectedLabel ?? dec.questionHeadline}`;
+                  }
+                  return 'Mem0 記憶に基づく改善案と自動選択結果を確認できます';
+                })()}
+              </p>
+            </div>
+            <span className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[12px] font-semibold text-[var(--ink)]">
+              {filter === 'improvements' ? 'ボードへ' : '結果を見る ›'}
+            </span>
+          </button>
+        )}
+
         {/* 3. Filter Pills & Compact Search */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1001,6 +1179,7 @@ export function App() {
                   label: testSummary.bug > 0 ? 'テスト BUG' : 'テスト',
                   count: counts.tests,
                 },
+                { id: 'improvements', label: '改善案', count: activeProposalCount },
                 { id: 'done', label: 'Done', count: counts.done },
               ] as const
             ).map((f) => {
@@ -1008,6 +1187,10 @@ export function App() {
               const isLitQuestion = f.id === 'question' && f.count > 0;
               const isLitBug = f.id === 'tests' && testSummary.bug > 0 && !active;
               const isLitTesting = f.id === 'tests' && testSummary.testing > 0 && !active && !isLitBug;
+              const isLitImprovements =
+                f.id === 'improvements' &&
+                (activeProposalCount > 0 || autonomy.distillation.running || autonomy.generatingProposals) &&
+                !active;
               return (
                 <button
                   key={f.id}
@@ -1033,7 +1216,7 @@ export function App() {
                               borderColor: 'var(--danger-border)',
                               color: 'var(--danger)',
                             }
-                          : isLitTesting
+                          : isLitTesting || isLitImprovements
                             ? {
                                 backgroundColor: 'var(--live-bg)',
                                 borderColor: 'var(--live-border)',
@@ -1103,7 +1286,23 @@ export function App() {
           </div>
         </div>
 
-        {/* 4. Live Gate Memo Rows (Idea + Status / ? right beside it) */}
+        {/* 4. Live Gate Memo Rows OR Autonomous Improvement Panel */}
+        {filter === 'improvements' ? (
+          <AutonomyPanel
+            autonomy={autonomy}
+            mem0Health={mem0Health}
+            runnerConnected={runner.connected}
+            onDistill={handleTriggerDistillation}
+            onGenerateProposals={handleGenerateProposals}
+            onSelectOption={handleSelectProposalOption}
+            onExecuteProposal={handleExecuteProposal}
+            onDismissProposal={handleDismissProposal}
+            onDeleteProposal={handleDeleteProposal}
+            onSendAutoDecision={handleSendAutoDecision}
+            onOpenTask={(taskId) => setSheetTarget({ kind: 'task', taskId })}
+            onOpenMemories={() => setMemoryOpen(true)}
+          />
+        ) : (
         <section aria-label="アイデアメモ一覧" className="space-y-2.5">
           {boardRows.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-6 py-12 text-center">
@@ -1526,6 +1725,7 @@ export function App() {
             })
           )}
         </section>
+        )}
 
         {/* 5. Quiet Collapsible Section for Other Idle Orca Projects */}
         {idleProjects.length > 0 && (
@@ -1685,6 +1885,9 @@ export function App() {
       <MemoryDrawer
         open={memoryOpen}
         projects={orcaOverview.projects}
+        distillation={autonomy.distillation}
+        runnerConnected={runner.connected}
+        onDistill={handleTriggerDistillation}
         onClose={() => setMemoryOpen(false)}
         onHealthChange={(h) => setMem0Health(h)}
         onToast={showToast}

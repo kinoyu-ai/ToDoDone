@@ -6,7 +6,9 @@ import {
   DEFAULT_SETTINGS,
   sanitizeSlug,
   type AppSettings,
+  type AutoDecisionRecord,
   type CreateTaskInput,
+  type ImprovementProposal,
   type SpecDocument,
   type SpecFeedback,
   type Task,
@@ -222,6 +224,28 @@ export class AppDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id, id);
+
+      CREATE TABLE IF NOT EXISTS improvement_proposals (
+        id TEXT PRIMARY KEY,
+        project_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_proposals_updated ON improvement_proposals(updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS auto_decisions (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        message_hash TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_auto_decisions_created ON auto_decisions(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_auto_decisions_session ON auto_decisions(session_id, message_hash);
     `);
 
     // Additive column migration for existing databases
@@ -307,6 +331,11 @@ export class AppDatabase {
         typeof patch.mem0MaxResults === 'number' && Number.isFinite(patch.mem0MaxResults)
           ? Math.max(1, Math.min(20, Math.round(patch.mem0MaxResults)))
           : current.mem0MaxResults,
+      autoProposeIntervalMinutes:
+        typeof patch.autoProposeIntervalMinutes === 'number' &&
+        Number.isFinite(patch.autoProposeIntervalMinutes)
+          ? Math.max(10, Math.min(1440, Math.round(patch.autoProposeIntervalMinutes)))
+          : current.autoProposeIntervalMinutes,
     };
     this.setKv('app_settings', JSON.stringify(merged));
     return merged;
@@ -584,5 +613,109 @@ export class AppDatabase {
     );
     const rows = stmt.all(taskId, limit) as unknown as EventRow[];
     return rows.reverse().map(rowToEvent);
+  }
+
+  // --- Improvement Proposals ---
+
+  listProposals(limit = 80): ImprovementProposal[] {
+    const stmt = this.db.prepare(
+      'SELECT payload_json FROM improvement_proposals ORDER BY updated_at DESC LIMIT ?',
+    );
+    const rows = stmt.all(limit) as Array<{ payload_json: string }>;
+    const out: ImprovementProposal[] = [];
+    for (const row of rows) {
+      const parsed = safeJsonParse<ImprovementProposal>(row.payload_json);
+      if (parsed && parsed.id) out.push(parsed);
+    }
+    return out;
+  }
+
+  getProposal(id: string): ImprovementProposal | null {
+    const stmt = this.db.prepare('SELECT payload_json FROM improvement_proposals WHERE id = ?');
+    const row = stmt.get(id) as { payload_json: string } | undefined;
+    return row ? safeJsonParse<ImprovementProposal>(row.payload_json) : null;
+  }
+
+  upsertProposal(proposal: ImprovementProposal): ImprovementProposal {
+    const stmt = this.db.prepare(`
+      INSERT INTO improvement_proposals (id, project_name, status, payload_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        project_name = excluded.project_name,
+        status = excluded.status,
+        payload_json = excluded.payload_json,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      proposal.id,
+      proposal.projectName,
+      proposal.status,
+      JSON.stringify(proposal),
+      proposal.createdAt,
+      proposal.updatedAt,
+    );
+    return proposal;
+  }
+
+  patchProposal(id: string, patch: Partial<ImprovementProposal>): ImprovementProposal | null {
+    const existing = this.getProposal(id);
+    if (!existing) return null;
+    const merged: ImprovementProposal = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+    return this.upsertProposal(merged);
+  }
+
+  deleteProposal(id: string): boolean {
+    const stmt = this.db.prepare('DELETE FROM improvement_proposals WHERE id = ?');
+    const res = stmt.run(id);
+    return Number(res.changes) > 0;
+  }
+
+  // --- Auto-Selection Decisions ---
+
+  listAutoDecisions(limit = 60): AutoDecisionRecord[] {
+    const stmt = this.db.prepare(
+      'SELECT payload_json FROM auto_decisions ORDER BY created_at DESC LIMIT ?',
+    );
+    const rows = stmt.all(limit) as Array<{ payload_json: string }>;
+    const out: AutoDecisionRecord[] = [];
+    for (const row of rows) {
+      const parsed = safeJsonParse<AutoDecisionRecord>(row.payload_json);
+      if (parsed && parsed.id) out.push(parsed);
+    }
+    return out;
+  }
+
+  findAutoDecisionBySessionHash(
+    sessionId: string,
+    messageHash: string,
+  ): AutoDecisionRecord | null {
+    const stmt = this.db.prepare(
+      'SELECT payload_json FROM auto_decisions WHERE session_id = ? AND message_hash = ? ORDER BY created_at DESC LIMIT 1',
+    );
+    const row = stmt.get(sessionId, messageHash) as { payload_json: string } | undefined;
+    return row ? safeJsonParse<AutoDecisionRecord>(row.payload_json) : null;
+  }
+
+  upsertAutoDecision(record: AutoDecisionRecord): AutoDecisionRecord {
+    const stmt = this.db.prepare(`
+      INSERT INTO auto_decisions (id, session_id, message_hash, payload_json, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        payload_json = excluded.payload_json
+    `);
+    stmt.run(
+      record.id,
+      record.sessionId,
+      record.messageHash,
+      JSON.stringify(record),
+      record.createdAt,
+    );
+    return record;
   }
 }

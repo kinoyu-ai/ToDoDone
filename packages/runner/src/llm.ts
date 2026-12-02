@@ -1,10 +1,16 @@
 import {
+  buildAutoSelectOptionSystemPrompt,
+  buildAutoSelectOptionUserPrompt,
   buildAutoTestBugReportSystemPrompt,
   buildAutoTestBugReportUserPrompt,
   buildAutoTestJudgmentSystemPrompt,
   buildAutoTestJudgmentUserPrompt,
+  buildDistillConversationsSystemPrompt,
+  buildDistillConversationsUserPrompt,
   buildHumanActionAnalysisSystemPrompt,
   buildHumanActionAnalysisUserPrompt,
+  buildImprovementProposalsSystemPrompt,
+  buildImprovementProposalsUserPrompt,
   buildMemoUpdateSystemPrompt,
   buildMemoUpdateUserPrompt,
   buildSpecReviewSystemPrompt,
@@ -15,22 +21,31 @@ import {
   buildTriageUserPrompt,
   extractJsonObject,
   hashMessageText,
+  normalizeAutoOptionSelection,
   normalizeAutoTestEvaluation,
   normalizeAutoTestJudgment,
+  normalizeDistilledFacts,
   normalizeHumanActionPlan,
+  normalizeImprovementProposals,
   normalizeSpecDocument,
   normalizeSpecFeedback,
   normalizeTriageDecision,
   renderSpecMarkdown,
   type AppSettings,
+  type AutoOptionSelectionResult,
+  type AutoSelectOptionInput,
   type AutoTestBugEvalInput,
   type AutoTestEvaluation,
   type AutoTestJudgment,
   type AutoTestJudgmentInput,
+  type DistillableConversation,
+  type DistilledMemoryFact,
   type HumanActionAnalysisInput,
   type HumanActionPlan,
+  type ImprovementProposalGenerationInput,
   type LlmModelInfo,
   type LlmTestResult,
+  type NormalizedProposalDraft,
   type OrcaOverview,
   type ReviewEvidence,
   type SpecDocument,
@@ -389,4 +404,64 @@ export async function evaluateAutoTestWithLocalLlm(
   const parsed = extractJsonObject<Partial<AutoTestEvaluation> & Record<string, unknown>>(content);
   const evaluation = normalizeAutoTestEvaluation(parsed, input.testReport);
   return { evaluation, model };
+}
+
+export async function distillConversationsWithLocalLlm(
+  settings: AppSettings,
+  conversations: DistillableConversation[],
+  hubProxy?: HubLlmProxy,
+): Promise<{ facts: DistilledMemoryFact[]; model: string }> {
+  const { model, content } = await callLocalLlm(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.2) },
+    [
+      { role: 'system', content: buildDistillConversationsSystemPrompt() },
+      { role: 'user', content: buildDistillConversationsUserPrompt(conversations) },
+    ],
+    180_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<{ facts?: unknown } & Record<string, unknown>>(content);
+  const fallbackProj = conversations.length === 1 ? conversations[0].project : '全プロジェクト共通';
+  const facts = normalizeDistilledFacts(parsed, fallbackProj);
+  return { facts, model };
+}
+
+export async function generateProposalsWithLocalLlm(
+  settings: AppSettings,
+  input: ImprovementProposalGenerationInput,
+  hubProxy?: HubLlmProxy,
+): Promise<{ proposals: NormalizedProposalDraft[]; model: string }> {
+  const { model, content } = await callLocalLlm(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.35, 0.4) },
+    [
+      { role: 'system', content: buildImprovementProposalsSystemPrompt() },
+      { role: 'user', content: buildImprovementProposalsUserPrompt(input) },
+    ],
+    180_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<{ proposals?: unknown } & Record<string, unknown>>(content);
+  const proposals = normalizeImprovementProposals(parsed, input.overview, input.existingTitles);
+  return { proposals, model };
+}
+
+export async function selectOptionWithLocalLlm(
+  settings: AppSettings,
+  input: AutoSelectOptionInput,
+  hubProxy?: HubLlmProxy,
+): Promise<{ selection: AutoOptionSelectionResult; model: string }> {
+  const { model, content } = await callLocalLlm(
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, 0.2) },
+    [
+      { role: 'system', content: buildAutoSelectOptionSystemPrompt() },
+      { role: 'user', content: buildAutoSelectOptionUserPrompt(input) },
+    ],
+    120_000,
+    hubProxy,
+  );
+  const parsed = extractJsonObject<Partial<AutoOptionSelectionResult> & Record<string, unknown>>(
+    content,
+  );
+  const selection = normalizeAutoOptionSelection(parsed, input);
+  return { selection, model };
 }

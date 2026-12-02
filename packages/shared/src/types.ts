@@ -192,6 +192,11 @@ export interface AppSettings {
   mem0ApiKey: string;
   mem0UserId: string;
   mem0MaxResults: number;
+  autoDistillEnabled: boolean;
+  autoProposeEnabled: boolean;
+  autoSelectOptionsEnabled: boolean;
+  autoExecuteProposalsEnabled: boolean;
+  autoProposeIntervalMinutes: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -215,6 +220,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mem0ApiKey: '',
   mem0UserId: 'default',
   mem0MaxResults: 6,
+  autoDistillEnabled: true,
+  autoProposeEnabled: true,
+  autoSelectOptionsEnabled: true,
+  autoExecuteProposalsEnabled: false,
+  autoProposeIntervalMinutes: 60,
 };
 
 export interface Mem0MemoryItem {
@@ -473,17 +483,189 @@ export const EMPTY_ORCA_OVERVIEW: OrcaOverview = {
   updatedAt: null,
 };
 
+// --- Conversation Distillation, Autonomous Improvement Proposals & Auto Option Selection ---
+
+export type DistillableConversationSource = 'antigravity_cli' | 'antigravity_ide' | 'orca';
+
+export interface DistillableConversationTurn {
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp?: string | null;
+}
+
+export interface DistillableConversation {
+  id: string;
+  source: DistillableConversationSource;
+  project: string;
+  title: string;
+  updatedAt: string;
+  contentHash: string;
+  turnCount: number;
+  turns: DistillableConversationTurn[];
+}
+
+export type DistilledMemoryCategory =
+  | 'preference'
+  | 'environment'
+  | 'project_context'
+  | 'decision_pattern'
+  | 'pain_point';
+
+export interface DistilledMemoryFact {
+  memory: string;
+  category: DistilledMemoryCategory;
+  project: string;
+  confidence: number;
+}
+
+export interface DistillationStatus {
+  running: boolean;
+  lastRunAt: string | null;
+  lastTrigger: 'manual' | 'auto' | null;
+  totalScanned: number;
+  processedCount: number;
+  skippedAlreadyDistilled: number;
+  memoriesAdded: number;
+  memoriesDeduplicated: number;
+  errorCount: number;
+  lastError: string | null;
+  recentFacts: DistilledMemoryFact[];
+}
+
+export const INITIAL_DISTILLATION_STATUS: DistillationStatus = {
+  running: false,
+  lastRunAt: null,
+  lastTrigger: null,
+  totalScanned: 0,
+  processedCount: 0,
+  skippedAlreadyDistilled: 0,
+  memoriesAdded: 0,
+  memoriesDeduplicated: 0,
+  errorCount: 0,
+  lastError: null,
+  recentFacts: [],
+};
+
+export interface ImprovementProposalOption {
+  id: string;
+  label: string;
+  summary: string;
+  pros: string;
+  cons: string;
+  specInstruction: string;
+}
+
+export type ImprovementProposalCategory =
+  | 'ux'
+  | 'automation'
+  | 'reliability'
+  | 'workflow'
+  | 'feature';
+
+export type ImprovementProposalStatus =
+  | 'proposed'
+  | 'selected'
+  | 'executing'
+  | 'applied'
+  | 'dismissed'
+  | 'failed';
+
+export interface ImprovementProposal {
+  id: string;
+  projectName: string;
+  repoId: string | null;
+  worktreeId: string | null;
+  orcaSessionId: string | null;
+  title: string;
+  category: ImprovementProposalCategory;
+  problem: string;
+  memoryBasis: string[];
+  options: ImprovementProposalOption[];
+  selectedOptionId: string | null;
+  selectedBy: 'auto' | 'user' | null;
+  selectionReason: string | null;
+  selectionConfidence: number | null;
+  selectionMemoryBasis: string[];
+  status: ImprovementProposalStatus;
+  linkedTaskId: string | null;
+  executionSummary: string | null;
+  model: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AutoDecisionStatus = 'auto_sent' | 'suggested' | 'skipped_unsafe' | 'failed';
+
+export interface AutoDecisionRecord {
+  id: string;
+  sessionId: string;
+  projectName: string;
+  sessionTitle: string | null;
+  questionHeadline: string;
+  questionSummary: string;
+  actionKind: HumanActionKind;
+  options: ExtractedQuestionOption[];
+  selectedOptionIndex: number | null;
+  selectedLabel: string | null;
+  selectedValue: string | null;
+  reason: string;
+  confidence: number;
+  memoryBasis: string[];
+  status: AutoDecisionStatus;
+  sentToOrca: boolean;
+  error: string | null;
+  model: string | null;
+  messageHash: string;
+  createdAt: string;
+}
+
+export interface AutoOptionSelectionResult {
+  canAutoSelect: boolean;
+  selectedIndex: number;
+  selectedOptionId?: string | null;
+  reason: string;
+  confidence: number;
+  memoryBasis: string[];
+  safetyNote?: string | null;
+}
+
+export interface AutonomyOverview {
+  distillation: DistillationStatus;
+  generatingProposals: boolean;
+  lastProposalRunAt: string | null;
+  lastProposalError: string | null;
+  proposals: ImprovementProposal[];
+  autoDecisions: AutoDecisionRecord[];
+}
+
+export const EMPTY_AUTONOMY_OVERVIEW: AutonomyOverview = {
+  distillation: { ...INITIAL_DISTILLATION_STATUS },
+  generatingProposals: false,
+  lastProposalRunAt: null,
+  lastProposalError: null,
+  proposals: [],
+  autoDecisions: [],
+};
+
 // --- WebSocket Protocol ---
 
 export type UiWsMessage =
-  | { type: 'snapshot'; tasks: Task[]; runner: RunnerStatus; settings: AppSettings; orcaOverview: OrcaOverview }
+  | {
+      type: 'snapshot';
+      tasks: Task[];
+      runner: RunnerStatus;
+      settings: AppSettings;
+      orcaOverview: OrcaOverview;
+      autonomy?: AutonomyOverview;
+    }
   | { type: 'task_updated'; task: Task }
   | { type: 'task_deleted'; taskId: string }
   | { type: 'iteration_updated'; iteration: TaskIteration }
   | { type: 'task_event'; event: TaskEvent }
   | { type: 'runner_status'; runner: RunnerStatus }
   | { type: 'orca_overview'; overview: OrcaOverview }
-  | { type: 'settings_updated'; settings: AppSettings };
+  | { type: 'settings_updated'; settings: AppSettings }
+  | { type: 'autonomy_updated'; autonomy: AutonomyOverview };
 
 export type RunnerRpcMethod =
   | 'llm_models'
@@ -492,6 +674,10 @@ export type RunnerRpcMethod =
   | 'llm_analyze_human_action'
   | 'llm_judge_auto_test'
   | 'llm_evaluate_auto_test'
+  | 'llm_distill_conversations'
+  | 'llm_generate_proposals'
+  | 'llm_select_option'
+  | 'conversations_scan'
   | 'project_inspect_testability'
   | 'project_run_verification'
   | 'orca_refresh'

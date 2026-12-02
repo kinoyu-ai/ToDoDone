@@ -22,6 +22,7 @@ final class AppStore {
     var runner: RunnerStatus = .empty
     var settings: AppSettings = .default
     var orcaOverview: OrcaOverview = .empty
+    var autonomy: AutonomyOverview = .empty
 
     // MARK: - Mem0 Data
     var mem0Health: Mem0HealthStatus?
@@ -72,6 +73,10 @@ final class AppStore {
 
     var pendingAttentionCount: Int {
         board.questionRows.count + orcaOverview.inboxQuestions.count
+    }
+
+    var activeProposalCount: Int {
+        autonomy.proposals.filter { $0.status != "dismissed" && $0.status != "applied" }.count
     }
 
     var selectableProjects: [OrcaProjectSummary] {
@@ -171,6 +176,9 @@ final class AppStore {
         runner = boot.runner
         settings = boot.settings
         orcaOverview = boot.orcaOverview
+        if let aut = boot.autonomy {
+            autonomy = aut
+        }
     }
 
     func refreshAll(silent: Bool = false) async {
@@ -464,6 +472,104 @@ final class AppStore {
         }
     }
 
+    // MARK: - Autonomy Actions
+
+    func refreshAutonomy() async {
+        if let fresh = try? await api.getAutonomy() {
+            autonomy = fresh
+        }
+    }
+
+    func triggerDistillation(force: Bool = false) async {
+        do {
+            let updated = try await api.triggerDistillation(force: force)
+            autonomy = updated
+            Haptics.medium()
+            showToast("Orca / Antigravity 対話の Mem0 蒸留を開始しました", kind: .info)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+        }
+    }
+
+    func generateProposals(count: Int = 3) async {
+        do {
+            let updated = try await api.generateProposals(count: count)
+            autonomy = updated
+            Haptics.medium()
+            showToast("Mem0 の記憶から改善案と自動選択を生成しています…", kind: .info)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+        }
+    }
+
+    func selectProposalOption(proposalId: String, optionId: String) async {
+        do {
+            let updated = try await api.selectProposalOption(proposalId: proposalId, optionId: optionId)
+            autonomy = updated
+            Haptics.light()
+            showToast("選択案を切り替えました", kind: .info)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+        }
+    }
+
+    func executeProposal(proposalId: String) async {
+        do {
+            let res = try await api.executeProposal(proposalId: proposalId)
+            autonomy = res.autonomy
+            upsertTask(res.task)
+            Haptics.success()
+            showToast("「\(res.proposal.title)」を Orca 実行キューに追加しました", kind: .success)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+        }
+    }
+
+    func dismissProposal(proposalId: String) async {
+        do {
+            let updated = try await api.dismissProposal(proposalId: proposalId)
+            autonomy = updated
+            Haptics.light()
+            showToast("改善案を見送りました", kind: .info)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+        }
+    }
+
+    func deleteProposal(proposalId: String) async {
+        do {
+            let updated = try await api.deleteProposal(proposalId: proposalId)
+            autonomy = updated
+            Haptics.light()
+            showToast("改善案を削除しました", kind: .info)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+        }
+    }
+
+    func autoSelectOrcaSession(sessionId: String, sendNow: Bool = true) async {
+        do {
+            let res = try await api.autoSelectOrcaSession(sessionId: sessionId, sendNow: sendNow)
+            autonomy = res.autonomy
+            orcaOverview = res.overview
+            Haptics.success()
+            if let dec = res.decision, dec.sentToOrca {
+                showToast("「\(dec.selectedLabel ?? "最適案")」を自動選択・送信しました", kind: .success)
+            } else {
+                showToast("Mem0 の自動選択候補を更新しました", kind: .info)
+            }
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+        }
+    }
+
     // MARK: - Toast
 
     func showToast(_ text: String, kind: ToastMessage.Kind = .info) {
@@ -487,11 +593,14 @@ final class AppStore {
 
     private func handleWsMessage(_ message: UiWsMessage) {
         switch message {
-        case .snapshot(let tasks, let runner, let settings, let orcaOverview):
+        case .snapshot(let tasks, let runner, let settings, let orcaOverview, let autonomy):
             self.tasks = tasks
             self.runner = runner
             self.settings = settings
             self.orcaOverview = orcaOverview
+            if let autonomy {
+                self.autonomy = autonomy
+            }
         case .taskUpdated(let task):
             upsertTask(task)
         case .taskDeleted(let taskId):
@@ -520,6 +629,11 @@ final class AppStore {
             self.orcaOverview = overview
         case .settingsUpdated(let settings):
             self.settings = settings
+        case .autonomyUpdated(let autonomy):
+            self.autonomy = autonomy
+            if !autonomy.distillation.running {
+                Task { await refreshMem0Health() }
+            }
         case .unknown:
             break
         }

@@ -348,6 +348,87 @@ actor APIClient {
         try await request(path: "/api/memories", method: "DELETE")
     }
 
+    // MARK: - Autonomy: Distillation, Proposals & Auto-Select
+
+    func getAutonomy() async throws -> AutonomyOverview {
+        let res: AutonomyEnvelope = try await request(path: "/api/autonomy", timeout: 20)
+        return res.autonomy
+    }
+
+    func triggerDistillation(force: Bool = false) async throws -> AutonomyOverview {
+        struct Body: Encodable {
+            let force: Bool
+            let autoProposeAfter: Bool
+            let wait: Bool
+        }
+        let res: AutonomyEnvelope = try await request(
+            path: "/api/autonomy/distill",
+            method: "POST",
+            body: Body(force: force, autoProposeAfter: true, wait: false),
+            timeout: 25
+        )
+        return res.autonomy
+    }
+
+    func generateProposals(count: Int = 3) async throws -> AutonomyOverview {
+        struct Body: Encodable {
+            let count: Int
+            let wait: Bool
+        }
+        let res: AutonomyEnvelope = try await request(
+            path: "/api/autonomy/propose",
+            method: "POST",
+            body: Body(count: count, wait: false),
+            timeout: 25
+        )
+        return res.autonomy
+    }
+
+    func selectProposalOption(proposalId: String, optionId: String) async throws -> AutonomyOverview {
+        struct Body: Encodable { let optionId: String }
+        let res: AutonomyEnvelope = try await request(
+            path: "/api/autonomy/proposals/\(encodeSegment(proposalId))/select",
+            method: "POST",
+            body: Body(optionId: optionId)
+        )
+        return res.autonomy
+    }
+
+    func executeProposal(proposalId: String) async throws -> ProposalExecuteResponse {
+        try await request(
+            path: "/api/autonomy/proposals/\(encodeSegment(proposalId))/execute",
+            method: "POST",
+            body: EmptyBody()
+        )
+    }
+
+    func dismissProposal(proposalId: String) async throws -> AutonomyOverview {
+        let res: AutonomyEnvelope = try await request(
+            path: "/api/autonomy/proposals/\(encodeSegment(proposalId))/dismiss",
+            method: "POST",
+            body: EmptyBody()
+        )
+        return res.autonomy
+    }
+
+    func deleteProposal(proposalId: String) async throws -> AutonomyOverview {
+        let res: AutonomyEnvelope = try await request(
+            path: "/api/autonomy/proposals/\(encodeSegment(proposalId))",
+            method: "DELETE"
+        )
+        return res.autonomy
+    }
+
+    func autoSelectOrcaSession(sessionId: String, sendNow: Bool = true) async throws -> AutoSelectResponse {
+        struct Body: Encodable { let sendNow: Bool }
+        return try await request(
+            path: "/api/orca/sessions/\(encodeSegment(sessionId))/auto-select",
+            method: "POST",
+            body: Body(sendNow: sendNow),
+            timeout: 65
+        )
+    }
+
     // MARK: - Core Request Engine
 
     private func encodeSegment(_ raw: String) -> String {

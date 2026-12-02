@@ -133,7 +133,7 @@ final class ToDoDoneTests: XCTestCase {
         """.data(using: .utf8)!
 
         let msg = try JSONDecoder().decode(UiWsMessage.self, from: json)
-        guard case .snapshot(let tasks, let runner, let settings, let overview) = msg else {
+        guard case .snapshot(let tasks, let runner, let settings, let overview, _) = msg else {
             return XCTFail("Expected snapshot message")
         }
         XCTAssertTrue(runner.connected)
@@ -142,5 +142,74 @@ final class ToDoDoneTests: XCTestCase {
         XCTAssertEqual(output.questionRows.count, 1)
         XCTAssertEqual(output.activeRows.count, 1)
         XCTAssertEqual(output.otherRows.count, 1)
+    }
+
+    func testDecodeAutonomyUpdatedWebSocketMessage() throws {
+        let json = """
+        {
+          "type": "autonomy_updated",
+          "autonomy": {
+            "distillation": {
+              "running": false,
+              "lastRunAt": "2026-12-02T14:00:00.000Z",
+              "lastTrigger": "manual",
+              "totalScanned": 55,
+              "processedCount": 55,
+              "skippedAlreadyDistilled": 0,
+              "memoriesAdded": 24,
+              "memoriesDeduplicated": 3,
+              "errorCount": 0,
+              "lastError": null,
+              "recentFacts": []
+            },
+            "generatingProposals": false,
+            "lastProposalRunAt": "2026-12-02T14:05:00.000Z",
+            "lastProposalError": null,
+            "proposals": [
+              {
+                "id": "p-1",
+                "projectName": "ToDoDone",
+                "repoId": null,
+                "worktreeId": null,
+                "orcaSessionId": null,
+                "title": "改善案を自動表示",
+                "category": "automation",
+                "problem": "自動で改善案を見たい",
+                "memoryBasis": ["自動化を好む"],
+                "options": [
+                  {
+                    "id": "opt-1",
+                    "label": "自動選択して一覧表示",
+                    "summary": "アプリに結果を表示",
+                    "pros": "すぐ確認できる",
+                    "cons": "なし",
+                    "specInstruction": "アプリに表示する"
+                  }
+                ],
+                "selectedOptionId": "opt-1",
+                "selectedBy": "auto",
+                "selectionReason": "自動化志向に一致",
+                "selectionConfidence": 90,
+                "selectionMemoryBasis": ["自動化を好む"],
+                "status": "selected",
+                "linkedTaskId": null,
+                "executionSummary": null,
+                "model": "inkling-2-mini",
+                "createdAt": "2026-12-02T14:05:00.000Z",
+                "updatedAt": "2026-12-02T14:05:00.000Z"
+              }
+            ],
+            "autoDecisions": []
+          }
+        }
+        """.data(using: .utf8)!
+
+        let msg = try JSONDecoder().decode(UiWsMessage.self, from: json)
+        guard case .autonomyUpdated(let autonomy) = msg else {
+            return XCTFail("Expected autonomyUpdated message")
+        }
+        XCTAssertEqual(autonomy.distillation.memoriesAdded, 24)
+        XCTAssertEqual(autonomy.proposals.count, 1)
+        XCTAssertEqual(autonomy.proposals[0].selectedOption?.label, "自動選択して一覧表示")
     }
 }

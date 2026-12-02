@@ -9,6 +9,7 @@ import {
   MonitorSmartphone,
   RefreshCw,
   Send,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type {
@@ -65,6 +66,7 @@ export function QuestionDrawer({
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [autoSelecting, setAutoSelecting] = useState(false);
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({});
   const [customText, setCustomText] = useState('');
   const [sending, setSending] = useState(false);
@@ -203,6 +205,30 @@ export function QuestionDrawer({
       onToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleAutoSelectNow = async () => {
+    if (autoSelecting || !runnerConnected) return;
+    setAutoSelecting(true);
+    try {
+      const res = await api.autoSelectOrcaSession(sessionId, true);
+      if (res.decision?.sentToOrca) {
+        onToast(`Mem0 に基づき「${res.decision.selectedLabel}」を自動選択・送信しました`);
+        onAnswered();
+      } else if (res.decision) {
+        onToast(
+          res.decision.error ||
+            `自動選択候補: ${res.decision.selectedLabel}（安全のため手動確認待ち）`,
+          'info',
+        );
+      } else {
+        onToast('自動選択できる選択肢が見つかりませんでした', 'info');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setAutoSelecting(false);
     }
   };
 
@@ -449,6 +475,23 @@ export function QuestionDrawer({
         </div>
 
         <div className="flex flex-wrap shrink-0 items-center gap-2">
+          {!isDeviceAction && (
+            <button
+              type="button"
+              disabled={autoSelecting || sending || !runnerConnected}
+              onClick={() => void handleAutoSelectNow()}
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--live-border)] bg-[var(--live-bg)] px-3.5 text-[13px] font-semibold text-[var(--live)] disabled:opacity-45"
+              title="Mem0 の記憶をもとに最適な選択肢を自動で選んで送信する"
+            >
+              {autoSelecting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4" strokeWidth={1.9} />
+              )}
+              <span>{autoSelecting ? '自動選択中...' : 'Mem0自動選択'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={testing || !runnerConnected}

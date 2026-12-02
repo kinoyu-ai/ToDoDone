@@ -448,6 +448,61 @@ export function SettingsDrawer({
                   className="h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
                 />
               </div>
+
+              <div className="space-y-2.5 border-t border-[var(--border)] pt-3">
+                <div className="text-[12px] font-semibold text-[var(--ink)]">
+                  自律蒸留・自動改善案・選択肢の自動選択
+                </div>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoDistillEnabled}
+                    onChange={(e) => update('autoDistillEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--ink)]"
+                  />
+                  <span>Orca / Antigravity の対話を定期的に Mem0 へ自動蒸留する</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoProposeEnabled}
+                    onChange={(e) => update('autoProposeEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--ink)]"
+                  />
+                  <span>Mem0 の記憶から改善案を自動で生成する</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoSelectOptionsEnabled}
+                    onChange={(e) => update('autoSelectOptionsEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--ink)]"
+                  />
+                  <span>改善案および Orca 質問の選択肢を Mem0 で自動選択する</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-2)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoExecuteProposalsEnabled}
+                    onChange={(e) => update('autoExecuteProposalsEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--ink)]"
+                  />
+                  <span>自動選択した改善案をそのまま Orca へ自動投入する（オフ時はアプリでワンタップ実行）</span>
+                </label>
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <label className="text-[12px] font-medium text-[var(--ink-2)]">
+                    自律サイクル間隔（分）
+                  </label>
+                  <input
+                    type="number"
+                    min="10"
+                    max="1440"
+                    value={draft.autoProposeIntervalMinutes}
+                    onChange={(e) => update('autoProposeIntervalMinutes', Number(e.target.value))}
+                    className="tabular-nums h-9 w-28 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                  />
+                </div>
+              </div>
             </div>
           </section>
 

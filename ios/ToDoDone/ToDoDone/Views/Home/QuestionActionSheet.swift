@@ -274,6 +274,24 @@ struct QuestionActionSheet: View {
                     }
 
                     // Secondary actions row
+                    if !isDeviceAction {
+                        Button {
+                            Task {
+                                isSending = true
+                                await store.autoSelectOrcaSession(sessionId: target.sessionId, sendNow: true)
+                                isSending = false
+                                dismiss()
+                            }
+                        } label: {
+                            Label("Mem0 の記憶で自動選択して送信", systemImage: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(AppTheme.live)
+                        .disabled(isSending || !store.runner.connected)
+                    }
+
                     HStack(spacing: 10) {
                         Button {
                             let sid = target.sessionId

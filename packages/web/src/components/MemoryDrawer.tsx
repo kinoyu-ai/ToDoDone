@@ -6,24 +6,44 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
-import type { Mem0HealthStatus, Mem0MemoryItem, OrcaProjectSummary } from '@tododone/shared';
+import type {
+  DistillationStatus,
+  Mem0HealthStatus,
+  Mem0MemoryItem,
+  OrcaProjectSummary,
+} from '@tododone/shared';
 import { api } from '../api';
 
 interface MemoryDrawerProps {
   open: boolean;
   projects: OrcaProjectSummary[];
+  distillation?: DistillationStatus;
+  runnerConnected?: boolean;
+  onDistill?: (force?: boolean) => Promise<void>;
   onClose: () => void;
   onHealthChange?: (health: Mem0HealthStatus) => void;
   onToast: (text: string, kind?: 'info' | 'error') => void;
 }
 
+const CATEGORY_BADGE: Record<string, string> = {
+  preference: '好み・方針',
+  environment: '環境・構成',
+  project_context: 'プロジェクト',
+  decision_pattern: '判断傾向',
+  pain_point: '改善課題',
+};
+
 export function MemoryDrawer({
   open,
   projects,
+  distillation,
+  runnerConnected = false,
+  onDistill,
   onClose,
   onHealthChange,
   onToast,
@@ -206,6 +226,30 @@ export function MemoryDrawer({
                 ? `Embed: ${health.embedderModel || 'default'} · LLM: ${health.llmModel || 'auto'}`
                 : health?.error || '設定から Mem0 接続先を確認してください'}
             </p>
+            {onDistill && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
+                <span className="text-[11.5px] text-[var(--ink-2)]">
+                  {distillation?.running
+                    ? `対話を蒸留中... (${distillation.processedCount}件処理 / +${distillation.memoriesAdded}件)`
+                    : distillation?.lastRunAt
+                      ? `最終蒸留: スキャン ${distillation.totalScanned}件 · +${distillation.memoriesAdded}記憶`
+                      : 'Orca / Antigravity の過去対話を自動で蒸留できます'}
+                </span>
+                <button
+                  type="button"
+                  disabled={!health?.ok || !runnerConnected || Boolean(distillation?.running)}
+                  onClick={() => void onDistill(false)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-semibold text-[var(--btn-primary-fg)] disabled:opacity-45"
+                >
+                  {distillation?.running ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  <span>{distillation?.running ? '蒸留中…' : '対話を蒸留'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Add Memory Form */}
@@ -321,6 +365,9 @@ export function MemoryDrawer({
               memories.map((m) => {
                 const projTag =
                   m.metadata && typeof m.metadata.project === 'string' ? m.metadata.project : null;
+                const catRaw =
+                  m.metadata && typeof m.metadata.category === 'string' ? m.metadata.category : null;
+                const catLabel = catRaw ? CATEGORY_BADGE[catRaw] ?? catRaw : null;
                 return (
                   <div
                     key={m.id || m.memory}
@@ -332,6 +379,11 @@ export function MemoryDrawer({
                         {projTag && (
                           <span className="font-mono-data rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--ink-2)]">
                             {projTag}
+                          </span>
+                        )}
+                        {catLabel && (
+                          <span className="rounded bg-[var(--live-bg)] px-1.5 py-0.5 font-medium text-[var(--live)]">
+                            {catLabel}
                           </span>
                         )}
                         {typeof m.score === 'number' && (

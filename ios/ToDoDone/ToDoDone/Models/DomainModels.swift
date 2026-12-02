@@ -361,6 +361,11 @@ struct AppSettings: Codable, Hashable, Sendable {
     var mem0ApiKey: String
     var mem0UserId: String
     var mem0MaxResults: Int
+    var autoDistillEnabled: Bool
+    var autoProposeEnabled: Bool
+    var autoSelectOptionsEnabled: Bool
+    var autoExecuteProposalsEnabled: Bool
+    var autoProposeIntervalMinutes: Int
 
     static let `default` = AppSettings(
         llmBaseUrl: "http://127.0.0.1:8083/v1",
@@ -382,7 +387,12 @@ struct AppSettings: Codable, Hashable, Sendable {
         mem0BaseUrl: "http://127.0.0.1:3771",
         mem0ApiKey: "",
         mem0UserId: "default",
-        mem0MaxResults: 6
+        mem0MaxResults: 6,
+        autoDistillEnabled: true,
+        autoProposeEnabled: true,
+        autoSelectOptionsEnabled: true,
+        autoExecuteProposalsEnabled: false,
+        autoProposeIntervalMinutes: 60
     )
 
     init(
@@ -405,7 +415,12 @@ struct AppSettings: Codable, Hashable, Sendable {
         mem0BaseUrl: String,
         mem0ApiKey: String,
         mem0UserId: String,
-        mem0MaxResults: Int
+        mem0MaxResults: Int,
+        autoDistillEnabled: Bool = true,
+        autoProposeEnabled: Bool = true,
+        autoSelectOptionsEnabled: Bool = true,
+        autoExecuteProposalsEnabled: Bool = false,
+        autoProposeIntervalMinutes: Int = 60
     ) {
         self.llmBaseUrl = llmBaseUrl
         self.llmApiKey = llmApiKey
@@ -427,6 +442,11 @@ struct AppSettings: Codable, Hashable, Sendable {
         self.mem0ApiKey = mem0ApiKey
         self.mem0UserId = mem0UserId
         self.mem0MaxResults = mem0MaxResults
+        self.autoDistillEnabled = autoDistillEnabled
+        self.autoProposeEnabled = autoProposeEnabled
+        self.autoSelectOptionsEnabled = autoSelectOptionsEnabled
+        self.autoExecuteProposalsEnabled = autoExecuteProposalsEnabled
+        self.autoProposeIntervalMinutes = autoProposeIntervalMinutes
     }
 
     init(from decoder: Decoder) throws {
@@ -452,6 +472,11 @@ struct AppSettings: Codable, Hashable, Sendable {
         mem0ApiKey = (try? c.decode(String.self, forKey: .mem0ApiKey)) ?? d.mem0ApiKey
         mem0UserId = (try? c.decode(String.self, forKey: .mem0UserId)) ?? d.mem0UserId
         mem0MaxResults = (try? c.decode(Int.self, forKey: .mem0MaxResults)) ?? d.mem0MaxResults
+        autoDistillEnabled = (try? c.decode(Bool.self, forKey: .autoDistillEnabled)) ?? d.autoDistillEnabled
+        autoProposeEnabled = (try? c.decode(Bool.self, forKey: .autoProposeEnabled)) ?? d.autoProposeEnabled
+        autoSelectOptionsEnabled = (try? c.decode(Bool.self, forKey: .autoSelectOptionsEnabled)) ?? d.autoSelectOptionsEnabled
+        autoExecuteProposalsEnabled = (try? c.decode(Bool.self, forKey: .autoExecuteProposalsEnabled)) ?? d.autoExecuteProposalsEnabled
+        autoProposeIntervalMinutes = (try? c.decode(Int.self, forKey: .autoProposeIntervalMinutes)) ?? d.autoProposeIntervalMinutes
     }
 }
 
@@ -491,8 +516,21 @@ struct Mem0MemoryItem: Codable, Hashable, Sendable, Identifiable {
         switch raw {
         case "manual": return "手動追加"
         case "memo": return "メモ学習"
-        case "reply": return "回答学習"
-        case "autotest": return "テスト知見"
+        case "reply", "human_reply": return "回答学習"
+        case "autotest", "auto_test": return "テスト知見"
+        case "distilled_conversation": return "対話蒸留"
+        default: return raw
+        }
+    }
+
+    var categoryLabel: String? {
+        guard let raw = metadata?["category"]?.stringValue else { return nil }
+        switch raw {
+        case "preference": return "好み・方針"
+        case "environment": return "環境・構成"
+        case "project_context": return "プロジェクト"
+        case "decision_pattern": return "判断傾向"
+        case "pain_point": return "改善課題"
         default: return raw
         }
     }
@@ -761,7 +799,173 @@ struct BootstrapResponse: Codable, Sendable {
     let runner: RunnerStatus
     let settings: AppSettings
     let orcaOverview: OrcaOverview
+    let autonomy: AutonomyOverview?
     let time: String?
+}
+
+// MARK: - Autonomy: Distillation, Improvement Proposals & Auto Option Selection
+
+struct DistilledMemoryFact: Codable, Hashable, Sendable, Identifiable {
+    var id: String { "\(project)-\(memory.prefix(32))" }
+    let memory: String
+    let category: String
+    let project: String
+    let confidence: Int
+}
+
+struct DistillationStatus: Codable, Hashable, Sendable {
+    var running: Bool
+    var lastRunAt: String?
+    var lastTrigger: String?
+    var totalScanned: Int
+    var processedCount: Int
+    var skippedAlreadyDistilled: Int
+    var memoriesAdded: Int
+    var memoriesDeduplicated: Int
+    var errorCount: Int
+    var lastError: String?
+    var recentFacts: [DistilledMemoryFact]
+
+    static let empty = DistillationStatus(
+        running: false,
+        lastRunAt: nil,
+        lastTrigger: nil,
+        totalScanned: 0,
+        processedCount: 0,
+        skippedAlreadyDistilled: 0,
+        memoriesAdded: 0,
+        memoriesDeduplicated: 0,
+        errorCount: 0,
+        lastError: nil,
+        recentFacts: []
+    )
+}
+
+struct ImprovementProposalOption: Codable, Hashable, Sendable, Identifiable {
+    let id: String
+    let label: String
+    let summary: String
+    let pros: String
+    let cons: String
+    let specInstruction: String
+}
+
+struct ImprovementProposal: Codable, Hashable, Sendable, Identifiable {
+    let id: String
+    let projectName: String
+    let repoId: String?
+    let worktreeId: String?
+    let orcaSessionId: String?
+    let title: String
+    let category: String
+    let problem: String
+    let memoryBasis: [String]
+    let options: [ImprovementProposalOption]
+    let selectedOptionId: String?
+    let selectedBy: String?
+    let selectionReason: String?
+    let selectionConfidence: Int?
+    let selectionMemoryBasis: [String]
+    let status: String
+    let linkedTaskId: String?
+    let executionSummary: String?
+    let model: String?
+    let createdAt: String
+    let updatedAt: String
+
+    var selectedOption: ImprovementProposalOption? {
+        options.first { $0.id == selectedOptionId }
+    }
+
+    var categoryLabel: String {
+        switch category {
+        case "ux": return "体験・UI"
+        case "automation": return "自動化"
+        case "reliability": return "安定性"
+        case "workflow": return "運用効率"
+        case "feature": return "新機能"
+        default: return category
+        }
+    }
+
+    var statusLabel: String {
+        switch status {
+        case "applied": return "反映済"
+        case "executing": return "Orca実行中"
+        case "failed": return "実行エラー"
+        case "dismissed": return "却下済"
+        case "selected": return selectedBy == "user" ? "手動選択済" : "AI自動選択済"
+        default: return "提案中"
+        }
+    }
+}
+
+struct AutoDecisionRecord: Codable, Hashable, Sendable, Identifiable {
+    let id: String
+    let sessionId: String
+    let projectName: String
+    let sessionTitle: String?
+    let questionHeadline: String
+    let questionSummary: String
+    let actionKind: HumanActionKind
+    let options: [ExtractedQuestionOption]
+    let selectedOptionIndex: Int?
+    let selectedLabel: String?
+    let selectedValue: String?
+    let reason: String
+    let confidence: Int
+    let memoryBasis: [String]
+    let status: String
+    let sentToOrca: Bool
+    let error: String?
+    let model: String?
+    let messageHash: String
+    let createdAt: String
+
+    var statusLabel: String {
+        switch status {
+        case "auto_sent": return "自動選択 · Orca送信済"
+        case "skipped_unsafe": return "手動操作が必要"
+        case "failed": return "送信エラー"
+        default: return "Mem0 自動選択候補"
+        }
+    }
+}
+
+struct AutonomyOverview: Codable, Hashable, Sendable {
+    var distillation: DistillationStatus
+    var generatingProposals: Bool
+    var lastProposalRunAt: String?
+    var lastProposalError: String?
+    var proposals: [ImprovementProposal]
+    var autoDecisions: [AutoDecisionRecord]
+
+    static let empty = AutonomyOverview(
+        distillation: .empty,
+        generatingProposals: false,
+        lastProposalRunAt: nil,
+        lastProposalError: nil,
+        proposals: [],
+        autoDecisions: []
+    )
+}
+
+struct AutonomyEnvelope: Codable, Sendable {
+    let autonomy: AutonomyOverview
+}
+
+struct ProposalExecuteResponse: Codable, Sendable {
+    let ok: Bool
+    let proposal: ImprovementProposal
+    let task: TodooTask
+    let autonomy: AutonomyOverview
+}
+
+struct AutoSelectResponse: Codable, Sendable {
+    let ok: Bool
+    let decision: AutoDecisionRecord?
+    let autonomy: AutonomyOverview
+    let overview: OrcaOverview
 }
 
 struct TaskEnvelope: Codable, Sendable {

@@ -304,7 +304,7 @@ async def health() -> dict[str, Any]:
         def _count() -> int:
             m = get_memory()
             with mem_lock:
-                res = m.get_all(filters={"user_id": "default"}, top_k=200)
+                res = m.get_all(filters={"user_id": "default"}, top_k=2000)
             return len(normalize_memory_list(res))
 
         total = await asyncio.to_thread(_count)
@@ -344,7 +344,7 @@ async def update_config(patch: ConfigPatch) -> dict[str, Any]:
 async def list_memories(
     user_id: str = Query(default="default"),
     agent_id: Optional[str] = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=300),
+    limit: int = Query(default=100, ge=1, le=1000),
 ) -> dict[str, Any]:
     def _run() -> list[dict[str, Any]]:
         m = get_memory()

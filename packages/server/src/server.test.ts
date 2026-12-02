@@ -291,3 +291,130 @@ test('Server serves legacy.html for iPad mini 1st gen UA and legacy assets stay 
     await app.stop();
   }
 });
+
+test('Autonomy DB and REST API manage proposals, option selection, execution, and auto-decisions', async () => {
+  const app = createAppServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: ':memory:',
+    runnerToken: 'test-token-autonomy',
+  });
+  await app.start();
+  try {
+    const address = app.server.address();
+    assert.ok(address && typeof address === 'object');
+    const base = `http://127.0.0.1:${address.port}`;
+
+    const now = new Date().toISOString();
+    app.db.upsertProposal({
+      id: 'prop-1',
+      projectName: 'ToDoDone',
+      repoId: null,
+      worktreeId: null,
+      orcaSessionId: null,
+      title: '改善案の自動提案と自動選択を見やすく表示',
+      category: 'automation',
+      problem: 'Mem0の知見を活かして先回り改善したい',
+      memoryBasis: ['人間アクションを最小化したい'],
+      options: [
+        {
+          id: 'opt-1',
+          label: '自動選択済カードを表示してワンタップ実行',
+          summary: '改善案タブに自動選択理由付きで表示する',
+          pros: '安全かつ即実行できる',
+          cons: '1タップだけ必要',
+          specInstruction: '改善案タブを追加し、自動選択された案を1タップで実行できるようにする',
+        },
+        {
+          id: 'opt-2',
+          label: '完全自動で即時実行',
+          summary: '提案と同時に自動でOrcaへ投入する',
+          pros: '完全ハンズフリー',
+          cons: '意図しない変更リスク',
+          specInstruction: '提案生成と同時に自動実行する',
+        },
+      ],
+      selectedOptionId: 'opt-1',
+      selectedBy: 'auto',
+      selectionReason: 'Mem0の好みと安全性のバランスから案1を自動選択',
+      selectionConfidence: 88,
+      selectionMemoryBasis: ['人間アクションを最小化したい'],
+      status: 'selected',
+      linkedTaskId: null,
+      executionSummary: null,
+      model: 'inkling-2-mini',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    app.db.upsertAutoDecision({
+      id: 'dec-1',
+      sessionId: 'sess-99',
+      projectName: 'P2PP',
+      sessionTitle: '保存機能の設計',
+      questionHeadline: '保存方式の選択',
+      questionSummary: 'ローカル自動保存とクラウド保存どちらにしますか？',
+      actionKind: 'question',
+      options: [
+        { label: 'ブラウザ自動保存（無料・即時）', value: 'ブラウザ自動保存で進めて', recommended: true },
+        { label: 'サーバーDB構築', value: 'サーバーDBで進めて' },
+      ],
+      selectedOptionIndex: 0,
+      selectedLabel: 'ブラウザ自動保存（無料・即時）',
+      selectedValue: 'ブラウザ自動保存で進めて',
+      reason: 'Mem0よりクライアント完結・コストゼロを好む傾向があるため自動選択しました。',
+      confidence: 92,
+      memoryBasis: ['計算や保存はクライアント側完結を好む'],
+      status: 'auto_sent',
+      sentToOrca: true,
+      error: null,
+      model: 'inkling-2-mini',
+      messageHash: 'hash-abc',
+      createdAt: now,
+    });
+
+    const getRes = await fetch(`${base}/api/autonomy`);
+    assert.equal(getRes.status, 200);
+    const data = (await getRes.json()) as {
+      autonomy: {
+        proposals: Array<{ id: string; selectedOptionId: string; status: string }>;
+        autoDecisions: Array<{ id: string; sentToOrca: boolean }>;
+      };
+    };
+    assert.equal(data.autonomy.proposals.length, 1);
+    assert.equal(data.autonomy.proposals[0].selectedOptionId, 'opt-1');
+    assert.equal(data.autonomy.autoDecisions.length, 1);
+    assert.equal(data.autonomy.autoDecisions[0].sentToOrca, true);
+
+    const selRes = await fetch(`${base}/api/autonomy/proposals/prop-1/select`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ optionId: 'opt-2' }),
+    });
+    assert.equal(selRes.status, 200);
+    const selData = (await selRes.json()) as { proposal: { selectedOptionId: string; selectedBy: string } };
+    assert.equal(selData.proposal.selectedOptionId, 'opt-2');
+    assert.equal(selData.proposal.selectedBy, 'user');
+
+    const execRes = await fetch(`${base}/api/autonomy/proposals/prop-1/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(execRes.status, 200);
+    const execData = (await execRes.json()) as {
+      proposal: { status: string; linkedTaskId: string | null };
+      task: { id: string; status: string };
+    };
+    assert.equal(execData.proposal.status, 'executing');
+    assert.equal(execData.proposal.linkedTaskId, execData.task.id);
+    assert.equal(execData.task.status, 'queued');
+
+    const disRes = await fetch(`${base}/api/autonomy/proposals/prop-1/dismiss`, { method: 'POST' });
+    assert.equal(disRes.status, 200);
+    const disData = (await disRes.json()) as { proposal: { status: string } };
+    assert.equal(disData.proposal.status, 'dismissed');
+  } finally {
+    await app.stop();
+  }
+});

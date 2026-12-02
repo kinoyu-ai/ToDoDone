@@ -153,6 +153,7 @@ export function createAppServer(options: ServerOptions = {}) {
           runner: hub.getRunnerStatus(),
           settings: db.getSettings(),
           orcaOverview: hub.getOrcaOverview(),
+          autonomy: hub.getAutonomyOverview(),
           time: new Date().toISOString(),
         });
         return;
@@ -563,6 +564,119 @@ export function createAppServer(options: ServerOptions = {}) {
         return;
       }
 
+      // --- Autonomy: Conversation Distillation, Improvement Proposals & Auto Option Selection ---
+      if (pathname === '/api/autonomy' && method === 'GET') {
+        sendJson(res, 200, { autonomy: hub.getAutonomyOverview() });
+        return;
+      }
+
+      if (pathname === '/api/autonomy/distill' && method === 'POST') {
+        const body = await readJsonBody<{
+          force?: boolean;
+          maxConversations?: number;
+          autoProposeAfter?: boolean;
+          wait?: boolean;
+        }>(req);
+        if (body.wait === true) {
+          const distillation = await hub.runDistillation({
+            force: Boolean(body.force),
+            trigger: 'manual',
+            maxConversations: body.maxConversations,
+            autoProposeAfter: body.autoProposeAfter !== false,
+          });
+          sendJson(res, 200, { ok: true, distillation, autonomy: hub.getAutonomyOverview() });
+          return;
+        }
+        // Start asynchronously so browser / iOS / iPad requests never time out; live progress streams via WS
+        void hub
+          .runDistillation({
+            force: Boolean(body.force),
+            trigger: 'manual',
+            maxConversations: body.maxConversations,
+            autoProposeAfter: body.autoProposeAfter !== false,
+          })
+          .catch((err) => {
+            console.warn(
+              `[api] background distillation error: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+        sendJson(res, 202, { ok: true, started: true, autonomy: hub.getAutonomyOverview() });
+        return;
+      }
+
+      if (pathname === '/api/autonomy/propose' && method === 'POST') {
+        const body = await readJsonBody<{
+          projectName?: string;
+          count?: number;
+          wait?: boolean;
+        }>(req);
+        if (body.wait === false) {
+          void hub
+            .runProposalGeneration({
+              projectName: body.projectName?.trim() || null,
+              count: body.count,
+            })
+            .catch((err) => {
+              console.warn(
+                `[api] background propose error: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            });
+          sendJson(res, 202, { ok: true, started: true, autonomy: hub.getAutonomyOverview() });
+          return;
+        }
+        const proposals = await hub.runProposalGeneration({
+          projectName: body.projectName?.trim() || null,
+          count: body.count,
+        });
+        sendJson(res, 201, { ok: true, created: proposals, autonomy: hub.getAutonomyOverview() });
+        return;
+      }
+
+      const proposalMatch = pathname.match(
+        /^\/api\/autonomy\/proposals\/([^/]+)(?:\/(select|execute|dismiss))?$/,
+      );
+      if (proposalMatch) {
+        const proposalId = decodeURIComponent(proposalMatch[1]);
+        const propAction = proposalMatch[2];
+
+        if (!propAction && method === 'DELETE') {
+          const ok = hub.deleteProposal(proposalId);
+          if (!ok) {
+            sendJson(res, 404, { error: '改善案が見つかりません。' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, autonomy: hub.getAutonomyOverview() });
+          return;
+        }
+
+        if (propAction === 'select' && method === 'POST') {
+          const body = await readJsonBody<{ optionId?: string }>(req);
+          if (!body.optionId?.trim()) {
+            sendJson(res, 400, { error: 'optionId を指定してください。' });
+            return;
+          }
+          const proposal = hub.selectProposalOption(proposalId, body.optionId.trim());
+          sendJson(res, 200, { ok: true, proposal, autonomy: hub.getAutonomyOverview() });
+          return;
+        }
+
+        if (propAction === 'execute' && method === 'POST') {
+          const body = await readJsonBody<{ optionId?: string }>(req);
+          const { proposal, task } = hub.executeProposal(
+            proposalId,
+            body.optionId?.trim() || undefined,
+          );
+          sendJson(res, 200, { ok: true, proposal, task, autonomy: hub.getAutonomyOverview() });
+          return;
+        }
+
+        if (propAction === 'dismiss' && method === 'POST') {
+          const proposal = hub.dismissProposal(proposalId);
+          sendJson(res, 200, { ok: true, proposal, autonomy: hub.getAutonomyOverview() });
+          return;
+        }
+      }
+
       if (pathname === '/api/runner' && method === 'GET') {
         sendJson(res, 200, { runner: hub.getRunnerStatus() });
         return;
@@ -587,7 +701,9 @@ export function createAppServer(options: ServerOptions = {}) {
         return;
       }
 
-      const orcaSessionMatch = pathname.match(/^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss|autotest))?$/);
+      const orcaSessionMatch = pathname.match(
+        /^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss|autotest|auto-select))?$/,
+      );
       if (orcaSessionMatch) {
         const sessionId = decodeURIComponent(orcaSessionMatch[1]);
         const action = orcaSessionMatch[2];
@@ -607,6 +723,20 @@ export function createAppServer(options: ServerOptions = {}) {
         if (action === 'analyze' && method === 'POST') {
           const plan = await hub.analyzeSessionHumanAction(sessionId, true);
           sendJson(res, 200, { humanAction: plan });
+          return;
+        }
+
+        if (action === 'auto-select' && method === 'POST') {
+          const body = await readJsonBody<{ sendNow?: boolean }>(req);
+          const decision = await hub.autoSelectSessionOption(sessionId, {
+            sendNow: body.sendNow !== false,
+          });
+          sendJson(res, 200, {
+            ok: Boolean(decision),
+            decision,
+            autonomy: hub.getAutonomyOverview(),
+            overview: hub.getOrcaOverview(),
+          });
           return;
         }
 

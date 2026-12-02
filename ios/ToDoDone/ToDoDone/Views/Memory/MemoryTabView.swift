@@ -166,6 +166,26 @@ struct MemoryTabView: View {
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+
+                HStack {
+                    if store.autonomy.distillation.running {
+                        ProgressView().controlSize(.small)
+                        Text("過去対話を蒸留中… (\(store.autonomy.distillation.processedCount)件)")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.live)
+                    } else {
+                        Button {
+                            Task { await store.triggerDistillation(force: false) }
+                        } label: {
+                            Label("Orca / Antigravity 対話を蒸留", systemImage: "sparkles")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!store.runner.connected)
+                    }
+                    Spacer()
+                }
+                .padding(.top, 2)
             } else if let err = health?.error, !err.isEmpty {
                 Text(err)
                     .font(.caption)
@@ -185,6 +205,9 @@ struct MemoryTabView: View {
             HStack(spacing: 6) {
                 if let proj = item.projectName, !proj.isEmpty {
                     ProjectTag(name: proj)
+                }
+                if let cat = item.categoryLabel {
+                    StatusPill(text: cat, tone: .live)
                 }
                 if let src = item.sourceLabel {
                     StatusPill(text: src, tone: .neutral)

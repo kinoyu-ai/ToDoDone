@@ -1,8 +1,12 @@
 import type {
   AppSettings,
+  AutoDecisionRecord,
+  AutonomyOverview,
   AutoTestResult,
   CreateTaskInput,
+  DistillationStatus,
   HumanActionPlan,
+  ImprovementProposal,
   LlmModelInfo,
   LlmTestResult,
   Mem0HealthStatus,
@@ -166,7 +170,7 @@ export const api = {
       },
     ),
   getMem0Health: () => request<{ health: Mem0HealthStatus }>('/api/memories/health'),
-  getMemories: (q?: string, limit = 80) => {
+  getMemories: (q?: string, limit = 150) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (q && q.trim()) params.set('q', q.trim());
     return request<{ health: Mem0HealthStatus; memories: Mem0MemoryItem[] }>(
@@ -185,6 +189,62 @@ export const api = {
     ),
   clearMemories: () =>
     request<{ ok: boolean; health: Mem0HealthStatus }>('/api/memories', { method: 'DELETE' }),
+  getAutonomy: () => request<{ autonomy: AutonomyOverview }>('/api/autonomy'),
+  triggerDistillation: (opts?: { force?: boolean; autoProposeAfter?: boolean; wait?: boolean }) =>
+    request<{ ok: boolean; started?: boolean; distillation?: DistillationStatus; autonomy: AutonomyOverview }>(
+      '/api/autonomy/distill',
+      {
+        method: 'POST',
+        body: JSON.stringify(opts ?? {}),
+      },
+    ),
+  generateProposals: (opts?: { projectName?: string; count?: number; wait?: boolean }) =>
+    request<{ ok: boolean; started?: boolean; created?: ImprovementProposal[]; autonomy: AutonomyOverview }>(
+      '/api/autonomy/propose',
+      {
+        method: 'POST',
+        body: JSON.stringify(opts ?? { wait: false }),
+      },
+    ),
+  selectProposalOption: (proposalId: string, optionId: string) =>
+    request<{ ok: boolean; proposal: ImprovementProposal; autonomy: AutonomyOverview }>(
+      `/api/autonomy/proposals/${encodeURIComponent(proposalId)}/select`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ optionId }),
+      },
+    ),
+  executeProposal: (proposalId: string, optionId?: string) =>
+    request<{ ok: boolean; proposal: ImprovementProposal; task: Task; autonomy: AutonomyOverview }>(
+      `/api/autonomy/proposals/${encodeURIComponent(proposalId)}/execute`,
+      {
+        method: 'POST',
+        body: JSON.stringify(optionId ? { optionId } : {}),
+      },
+    ),
+  dismissProposal: (proposalId: string) =>
+    request<{ ok: boolean; proposal: ImprovementProposal; autonomy: AutonomyOverview }>(
+      `/api/autonomy/proposals/${encodeURIComponent(proposalId)}/dismiss`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
+  deleteProposal: (proposalId: string) =>
+    request<{ ok: boolean; autonomy: AutonomyOverview }>(
+      `/api/autonomy/proposals/${encodeURIComponent(proposalId)}`,
+      { method: 'DELETE' },
+    ),
+  autoSelectOrcaSession: (sessionId: string, sendNow = true) =>
+    request<{
+      ok: boolean;
+      decision: AutoDecisionRecord | null;
+      autonomy: AutonomyOverview;
+      overview: OrcaOverview;
+    }>(`/api/orca/sessions/${encodeURIComponent(sessionId)}/auto-select`, {
+      method: 'POST',
+      body: JSON.stringify({ sendNow }),
+    }),
 };
 
 export function getUiWsUrl(): string {

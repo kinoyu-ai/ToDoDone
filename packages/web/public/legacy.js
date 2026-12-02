@@ -87,7 +87,27 @@
     mem0Query: '',
     mem0NewText: '',
     mem0NewProject: '',
-    mem0Adding: false
+    mem0Adding: false,
+    autonomy: {
+      distillation: {
+        running: false,
+        lastRunAt: null,
+        totalScanned: 0,
+        processedCount: 0,
+        skippedAlreadyDistilled: 0,
+        memoriesAdded: 0,
+        memoriesDeduplicated: 0,
+        errorCount: 0,
+        lastError: null,
+        recentFacts: []
+      },
+      generatingProposals: false,
+      lastProposalRunAt: null,
+      lastProposalError: null,
+      proposals: [],
+      autoDecisions: []
+    },
+    autonomyBusyId: null
   };
 
   var toastTimer = null;
@@ -1332,6 +1352,64 @@
     );
     html.push('</button>');
 
+    // 1.6 Mem0 Autonomous Improvement & Auto-Selection Summary Strip
+    var aut = state.autonomy || {};
+    var dist = aut.distillation || {};
+    var allProps = aut.proposals || [];
+    var allDecs = aut.autoDecisions || [];
+    var activePropCount = 0;
+    var latestActiveProp = null;
+    for (i = 0; i < allProps.length; i++) {
+      if (allProps[i].status !== 'dismissed' && allProps[i].status !== 'applied') {
+        activePropCount++;
+        if (!latestActiveProp) latestActiveProp = allProps[i];
+      }
+    }
+    if (activePropCount > 0 || dist.running || aut.generatingProposals || allDecs.length > 0) {
+      var aBarCls = 'auto-bar' + (dist.running || aut.generatingProposals ? ' is-running' : '');
+      var aTitle = dist.running
+        ? 'Orca/Antigravity 対話を Mem0 に蒸留中 (' + (dist.processedCount || 0) + '件 · +' + (dist.memoriesAdded || 0) + '記憶)'
+        : aut.generatingProposals
+          ? 'Mem0 の記憶から改善案と自動選択を生成中...'
+          : 'Mem0 自律改善案 ' + activePropCount + '件（選択肢 自動選択済）';
+      var aSub = 'Mem0 記憶に基づく改善案と自動選択結果を確認できます';
+      if (latestActiveProp) {
+        var latestOpt = null;
+        var lOpts = latestActiveProp.options || [];
+        for (i = 0; i < lOpts.length; i++) {
+          if (lOpts[i].id === latestActiveProp.selectedOptionId) {
+            latestOpt = lOpts[i];
+            break;
+          }
+        }
+        aSub =
+          '最新: [' +
+          latestActiveProp.projectName +
+          '] ' +
+          latestActiveProp.title +
+          (latestOpt ? ' → 自動選択: ' + latestOpt.label : '');
+      } else if (allDecs.length > 0) {
+        aSub = '自動選択ログ: [' + allDecs[0].projectName + '] ' + (allDecs[0].selectedLabel || allDecs[0].questionHeadline);
+      }
+      html.push(
+        '<button type="button" class="' +
+          aBarCls +
+          '" data-action="set-filter" data-filter="' +
+          (state.filter === 'improvements' ? 'all' : 'improvements') +
+          '">'
+      );
+      html.push('<span class="autotest-bar-main">');
+      html.push('<span class="autotest-bar-top">✦ ' + escapeHtml(aTitle) + '</span>');
+      html.push('<div class="autotest-bar-sub">' + escapeHtml(aSub) + '</div>');
+      html.push('</span>');
+      html.push(
+        '<span class="autotest-bar-cta">' +
+          (state.filter === 'improvements' ? 'ボードへ' : '結果を見る ▸') +
+          '</span>'
+      );
+      html.push('</button>');
+    }
+
     // 2. Filter Bar
     html.push('<div class="filter-bar">');
     html.push('<div class="filter-pills">');
@@ -1345,6 +1423,12 @@
         count: ts.bug > 0 ? ts.bug : ts.total,
         isBug: ts.bug > 0,
         isTesting: ts.testing > 0
+      },
+      {
+        id: 'improvements',
+        label: '改善案',
+        count: activePropCount,
+        isTesting: activePropCount > 0 || Boolean(dist.running || aut.generatingProposals)
       },
       { id: 'done', label: 'Done', count: data.counts.done }
     ];
@@ -1390,8 +1474,10 @@
       html.push('</div>');
     }
 
-    // 3. Board Rows
-    if (data.rows.length === 0) {
+    // 3. Board Rows OR Autonomous Improvements View
+    if (state.filter === 'improvements') {
+      html.push(renderAutonomyViewHtml());
+    } else if (data.rows.length === 0) {
       html.push(
         '<div class="empty-box">' +
           (state.filter === 'all' && !state.search
@@ -1667,6 +1753,237 @@
       lastBoardHtml = nextHtml;
       root.innerHTML = nextHtml;
     }
+  }
+
+  // --- Render Autonomous Improvements & Auto-Selection View (ES5) ---
+  function renderAutonomyViewHtml() {
+    var aut = state.autonomy || {};
+    var dist = aut.distillation || {};
+    var props = aut.proposals || [];
+    var decs = aut.autoDecisions || [];
+    var html = [];
+    var i, j;
+
+    html.push('<div class="auto-panel-card">');
+    html.push('<div class="detail-label">Mem0 対話蒸留 · 自動改善案 ＆ 自動選択</div>');
+    html.push(
+      '<div style="font-size:13px;margin-bottom:10px;">' +
+        escapeHtml(
+          dist.running
+            ? 'Orca / Antigravity の対話を Mem0 に蒸留中... (' + (dist.processedCount || 0) + '件処理 · +' + (dist.memoriesAdded || 0) + '記憶)'
+            : aut.generatingProposals
+              ? 'Mem0 の記憶から改善案と自動選択を生成中...'
+              : dist.lastRunAt
+                ? '最終蒸留: スキャン ' + (dist.totalScanned || 0) + '件 · 新規記憶 ' + (dist.memoriesAdded || 0) + '件'
+                : 'Orca / Antigravity の過去対話を Mem0 に蒸留し、改善案と最適選択肢を自動生成します。'
+        ) +
+        '</div>'
+    );
+    if (dist.lastError || aut.lastProposalError) {
+      html.push(
+        '<div class="error-banner" style="margin-bottom:10px;">' +
+          escapeHtml(dist.lastError || aut.lastProposalError) +
+          '</div>'
+      );
+    }
+    html.push('<div class="detail-actions">');
+    html.push(
+      '<button type="button" class="action-btn" data-action="autonomy-distill"' +
+        (dist.running || !state.runner.connected ? ' disabled="disabled"' : '') +
+        '>' +
+        (dist.running ? '蒸留中…' : '対話を蒸留') +
+        '</button>'
+    );
+    html.push(
+      '<button type="button" class="action-btn is-primary" data-action="autonomy-propose"' +
+        (aut.generatingProposals || dist.running ? ' disabled="disabled"' : '') +
+        '>' +
+        (aut.generatingProposals ? '生成中…' : '改善案を生成') +
+        '</button>'
+    );
+    html.push('</div>');
+    html.push('</div>');
+
+    var visibleProps = [];
+    for (i = 0; i < props.length; i++) {
+      if (props[i].status !== 'dismissed') visibleProps.push(props[i]);
+    }
+
+    html.push('<div class="auto-section-title">自動生成された改善案と自動選択結果 (' + visibleProps.length + ')</div>');
+    if (visibleProps.length === 0) {
+      html.push('<div class="empty-box">まだ改善案がありません。上の「対話を蒸留」または「改善案を生成」をタップしてください。</div>');
+    } else {
+      for (i = 0; i < visibleProps.length; i++) {
+        var p = visibleProps[i];
+        var pBusy = state.autonomyBusyId === p.id;
+        var stLabel =
+          p.status === 'applied'
+            ? '反映済'
+            : p.status === 'executing'
+              ? 'Orca実行中'
+              : p.status === 'failed'
+                ? '実行エラー'
+                : p.selectedOptionId
+                  ? (p.selectedBy === 'user' ? '手動選択済' : 'AI自動選択済')
+                  : '提案中';
+        var stCls =
+          p.status === 'executing'
+            ? 'auto-badge is-live'
+            : p.status === 'applied' || p.selectedOptionId
+              ? 'auto-badge is-selected'
+              : 'auto-badge';
+
+        html.push('<div class="auto-panel-card">');
+        html.push('<div>');
+        html.push('<span class="auto-badge mono">' + escapeHtml(p.projectName) + '</span>');
+        html.push('<span class="' + stCls + '">' + escapeHtml(stLabel) + '</span>');
+        if (typeof p.selectionConfidence === 'number') {
+          html.push('<span class="auto-badge mono">確信度 ' + p.selectionConfidence + '%</span>');
+        }
+        html.push('</div>');
+        html.push('<div style="font-size:15.5px;font-weight:700;margin-top:6px;">' + escapeHtml(p.title) + '</div>');
+        html.push('<div style="font-size:13px;margin-top:4px;opacity:0.85;">' + escapeHtml(p.problem) + '</div>');
+
+        var basis = p.memoryBasis || [];
+        if (basis.length > 0) {
+          html.push('<div style="margin-top:6px;">');
+          for (j = 0; j < basis.length; j++) {
+            html.push('<span class="auto-basis-chip">Mem0: ' + escapeHtml(basis[j]) + '</span>');
+          }
+          html.push('</div>');
+        }
+
+        var opts = p.options || [];
+        var chosenOpt = null;
+        for (j = 0; j < opts.length; j++) {
+          var opt = opts[j];
+          var isChosen = opt.id === p.selectedOptionId;
+          if (isChosen) chosenOpt = opt;
+          html.push(
+            '<button type="button" class="auto-opt-btn' +
+              (isChosen ? ' is-chosen' : '') +
+              '" data-action="proposal-select" data-proposal-id="' +
+              escapeHtml(p.id) +
+              '" data-option-id="' +
+              escapeHtml(opt.id) +
+              '"' +
+              (pBusy || p.status === 'executing' ? ' disabled="disabled"' : '') +
+              '>'
+          );
+          html.push(
+            '<div class="auto-opt-head">' +
+              (isChosen ? '✓ [自動選択] ' : '') +
+              escapeHtml(opt.label) +
+              '</div>'
+          );
+          html.push('<div class="auto-opt-sub">' + escapeHtml(opt.summary) + '</div>');
+          html.push(
+            '<div class="auto-opt-sub">+ ' +
+              escapeHtml(opt.pros) +
+              ' / - ' +
+              escapeHtml(opt.cons) +
+              '</div>'
+          );
+          html.push('</button>');
+        }
+
+        if (chosenOpt && p.selectionReason) {
+          html.push('<div class="auto-reason-box">');
+          html.push(
+            '<div style="font-weight:700;">' +
+              escapeHtml(
+                p.selectedBy === 'user'
+                  ? '選択中の案: ' + chosenOpt.label
+                  : '自動選択結果: ' + chosenOpt.label
+              ) +
+              '</div>'
+          );
+          html.push('<div style="margin-top:3px;">' + escapeHtml(p.selectionReason) + '</div>');
+          if (p.executionSummary) {
+            html.push('<div style="margin-top:5px;font-weight:600;">実行状況: ' + escapeHtml(p.executionSummary) + '</div>');
+          }
+          html.push('</div>');
+        }
+
+        html.push('<div class="auto-actions-row">');
+        if (p.status !== 'executing' && p.status !== 'applied') {
+          html.push(
+            '<button type="button" class="action-btn is-primary" data-action="proposal-execute" data-proposal-id="' +
+              escapeHtml(p.id) +
+              '"' +
+              (pBusy ? ' disabled="disabled"' : '') +
+              '>選択案を Orca で実行</button>'
+          );
+        }
+        if (p.linkedTaskId) {
+          html.push(
+            '<button type="button" class="action-btn" data-action="open-task" data-task-id="' +
+              escapeHtml(p.linkedTaskId) +
+              '">実行タスクを見る</button>'
+          );
+        }
+        if (p.status !== 'applied') {
+          html.push(
+            '<button type="button" class="action-btn" data-action="proposal-dismiss" data-proposal-id="' +
+              escapeHtml(p.id) +
+              '"' +
+              (pBusy ? ' disabled="disabled"' : '') +
+              '>見送る</button>'
+          );
+        }
+        html.push('</div>');
+        html.push('</div>');
+      }
+    }
+
+    html.push('<div class="auto-section-title">Orca 質問の選択肢 自動選択ログ (' + decs.length + ')</div>');
+    if (decs.length === 0) {
+      html.push('<div class="auto-panel-card" style="font-size:13px;opacity:0.8;">Orca エージェントから質問が届くと、Mem0 の記憶に基づいて自動で最適解を選び、結果がここに記録されます。</div>');
+    } else {
+      for (i = 0; i < decs.length; i++) {
+        var dec = decs[i];
+        var dCls =
+          dec.status === 'auto_sent'
+            ? 'auto-badge is-selected'
+            : dec.status === 'skipped_unsafe'
+              ? 'auto-badge is-warn'
+              : 'auto-badge is-live';
+        var dLabel =
+          dec.status === 'auto_sent'
+            ? '自動選択 · Orca送信済'
+            : dec.status === 'skipped_unsafe'
+              ? '手動操作が必要（保留）'
+              : dec.status === 'failed'
+                ? '送信エラー'
+                : 'Mem0 自動選択候補';
+        html.push('<div class="auto-panel-card">');
+        html.push('<div>');
+        html.push('<span class="auto-badge mono">' + escapeHtml(dec.projectName) + '</span>');
+        html.push('<span class="' + dCls + '">' + escapeHtml(dLabel) + '</span>');
+        html.push('<span class="auto-badge mono">確信度 ' + (dec.confidence || 0) + '%</span>');
+        html.push('</div>');
+        html.push('<div style="font-size:14px;font-weight:700;margin-top:6px;">' + escapeHtml(dec.questionHeadline) + '</div>');
+        html.push('<div style="font-size:12.5px;margin-top:2px;opacity:0.85;">' + escapeHtml(dec.questionSummary) + '</div>');
+        if (dec.selectedLabel) {
+          html.push('<div class="auto-reason-box">');
+          html.push('<div style="font-weight:700;">選択された案: ' + escapeHtml(dec.selectedLabel) + '</div>');
+          html.push('<div style="margin-top:2px;">' + escapeHtml(dec.reason) + '</div>');
+          html.push('</div>');
+        }
+        if (dec.status === 'suggested' && state.runner.connected) {
+          html.push('<div class="auto-actions-row">');
+          html.push(
+            '<button type="button" class="action-btn is-primary" data-action="autodecision-send" data-session-id="' +
+              escapeHtml(dec.sessionId) +
+              '">この選択で Orca へ送信</button>'
+          );
+          html.push('</div>');
+        }
+        html.push('</div>');
+      }
+    }
+
+    return html.join('');
   }
 
   // --- Render Detail Modal ---
@@ -2089,6 +2406,35 @@
           '" placeholder="セルフホスト時は不要" />'
       );
       html.push('</div>');
+
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="autoDistillEnabled"' +
+          (sd.autoDistillEnabled !== false ? ' checked="checked"' : '') +
+          ' />Orca / Antigravity 対話を定期的に Mem0 へ自動蒸留する'
+      );
+      html.push('</label>');
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="autoProposeEnabled"' +
+          (sd.autoProposeEnabled !== false ? ' checked="checked"' : '') +
+          ' />Mem0 の記憶から改善案を自動で生成する'
+      );
+      html.push('</label>');
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="autoSelectOptionsEnabled"' +
+          (sd.autoSelectOptionsEnabled !== false ? ' checked="checked"' : '') +
+          ' />改善案・Orca質問の選択肢を Mem0 で自動選択する'
+      );
+      html.push('</label>');
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="autoExecuteProposalsEnabled"' +
+          (sd.autoExecuteProposalsEnabled ? ' checked="checked"' : '') +
+          ' />自動選択した改善案をそのまま Orca へ自動投入する'
+      );
+      html.push('</label>');
       html.push('</div>');
 
       html.push('<div class="detail-section">');
@@ -2181,6 +2527,16 @@
             : escapeHtml((mh && mh.error) || '')) +
           '</div>'
       );
+      var memDist = (state.autonomy && state.autonomy.distillation) || {};
+      html.push('<div class="detail-actions" style="margin-top:8px;">');
+      html.push(
+        '<button type="button" class="action-btn is-primary" data-action="autonomy-distill"' +
+          (memDist.running || !(mh && mh.ok) || !state.runner.connected ? ' disabled="disabled"' : '') +
+          '>' +
+          (memDist.running ? '過去対話を蒸留中…' : 'Orca / Antigravity 対話を蒸留') +
+          '</button>'
+      );
+      html.push('</div>');
       html.push('</div>');
 
       html.push('<div class="detail-section">');
@@ -2348,6 +2704,7 @@
       if (data.runner) state.runner = data.runner;
       if (data.settings) state.settings = data.settings;
       if (data.orcaOverview) state.orcaOverview = data.orcaOverview;
+      if (data.autonomy) state.autonomy = data.autonomy;
       renderAll(Boolean(forceRender));
     });
   }
@@ -2570,6 +2927,7 @@
           if (msg.runner) state.runner = msg.runner;
           if (msg.settings) state.settings = msg.settings;
           if (msg.orcaOverview) state.orcaOverview = msg.orcaOverview;
+          if (msg.autonomy) state.autonomy = msg.autonomy;
           renderAll(false);
         } else if (msg.type === 'task_updated' && msg.task) {
           upsertTask(msg.task);
@@ -2600,6 +2958,12 @@
         } else if (msg.type === 'settings_updated' && msg.settings) {
           state.settings = msg.settings;
           renderHeader();
+        } else if (msg.type === 'autonomy_updated' && msg.autonomy) {
+          state.autonomy = msg.autonomy;
+          if (!msg.autonomy.distillation || !msg.autonomy.distillation.running) {
+            loadMem0Health();
+          }
+          renderAll(false);
         }
       };
 
@@ -2653,7 +3017,11 @@
         mem0Enabled: s.mem0Enabled !== false,
         mem0BaseUrl: s.mem0BaseUrl || 'http://127.0.0.1:3771',
         mem0UserId: s.mem0UserId || 'default',
-        mem0ApiKey: s.mem0ApiKey || ''
+        mem0ApiKey: s.mem0ApiKey || '',
+        autoDistillEnabled: s.autoDistillEnabled !== false,
+        autoProposeEnabled: s.autoProposeEnabled !== false,
+        autoSelectOptionsEnabled: s.autoSelectOptionsEnabled !== false,
+        autoExecuteProposalsEnabled: Boolean(s.autoExecuteProposalsEnabled)
       };
       state.settingsTestResult = null;
       state.modal = { kind: 'settings' };
@@ -3106,6 +3474,119 @@
           showToast('記憶を削除しました', false);
           loadMem0Memories(state.mem0Query);
         });
+      } else if (action === 'autonomy-distill') {
+        apiRequest(
+          'POST',
+          '/api/autonomy/distill',
+          { force: false, autoProposeAfter: true, wait: false },
+          function (err, res) {
+            if (err) {
+              showToast(err.message, true);
+              return;
+            }
+            if (res && res.autonomy) state.autonomy = res.autonomy;
+            showToast('Orca / Antigravity 対話の Mem0 蒸留を開始しました', false);
+            renderAll(true);
+            renderModal(true);
+          }
+        );
+      } else if (action === 'autonomy-propose') {
+        apiRequest('POST', '/api/autonomy/propose', { count: 3, wait: false }, function (err, res) {
+          if (err) {
+            showToast(err.message, true);
+            return;
+          }
+          if (res && res.autonomy) state.autonomy = res.autonomy;
+          showToast('Mem0 の記憶から改善案と自動選択を生成しています…', false);
+          renderAll(true);
+        });
+      } else if (action === 'proposal-select') {
+        var spId = btn.getAttribute('data-proposal-id');
+        var soId = btn.getAttribute('data-option-id');
+        if (!spId || !soId || state.autonomyBusyId) return;
+        state.autonomyBusyId = spId;
+        renderBoard(true);
+        apiRequest(
+          'POST',
+          '/api/autonomy/proposals/' + encodeURIComponent(spId) + '/select',
+          { optionId: soId },
+          function (err, res) {
+            state.autonomyBusyId = null;
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              if (res && res.autonomy) state.autonomy = res.autonomy;
+              showToast('選択案を切り替えました', false);
+            }
+            renderBoard(true);
+          }
+        );
+      } else if (action === 'proposal-execute') {
+        var epId = btn.getAttribute('data-proposal-id');
+        if (!epId || state.autonomyBusyId) return;
+        state.autonomyBusyId = epId;
+        renderBoard(true);
+        apiRequest(
+          'POST',
+          '/api/autonomy/proposals/' + encodeURIComponent(epId) + '/execute',
+          {},
+          function (err, res) {
+            state.autonomyBusyId = null;
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              if (res && res.autonomy) state.autonomy = res.autonomy;
+              if (res && res.task) upsertTask(res.task);
+              showToast('選択案を Orca 実行キューに追加しました', false);
+            }
+            renderAll(true);
+          }
+        );
+      } else if (action === 'proposal-dismiss') {
+        var dpId = btn.getAttribute('data-proposal-id');
+        if (!dpId || state.autonomyBusyId) return;
+        state.autonomyBusyId = dpId;
+        renderBoard(true);
+        apiRequest(
+          'POST',
+          '/api/autonomy/proposals/' + encodeURIComponent(dpId) + '/dismiss',
+          {},
+          function (err, res) {
+            state.autonomyBusyId = null;
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              if (res && res.autonomy) state.autonomy = res.autonomy;
+              showToast('改善案を見送りました', false);
+            }
+            renderBoard(true);
+          }
+        );
+      } else if (action === 'autodecision-send') {
+        var adSid = btn.getAttribute('data-session-id');
+        if (!adSid) return;
+        apiRequest(
+          'POST',
+          '/api/orca/sessions/' + encodeURIComponent(adSid) + '/auto-select',
+          { sendNow: true },
+          function (err, res) {
+            if (err) {
+              showToast(err.message, true);
+              return;
+            }
+            if (res && res.autonomy) state.autonomy = res.autonomy;
+            if (res && res.overview) state.orcaOverview = res.overview;
+            showToast('自動選択された回答を Orca へ送信しました', false);
+            renderAll(true);
+          }
+        );
+      } else if (action === 'open-task') {
+        var otId = btn.getAttribute('data-task-id');
+        if (!otId) return;
+        state.modal = { kind: 'task', taskId: otId };
+        state.taskDetail = null;
+        renderModal(true);
+        loadTaskDetail(otId);
       } else if (action === 'close-modal') {
         state.modal = null;
         state.taskDetail = null;

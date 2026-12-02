@@ -8,9 +8,14 @@ import {
   hashMessageText,
   normalizeAutoTestEvaluation,
   type AppSettings,
+  type AutoDecisionRecord,
+  type AutonomyOverview,
   type AutoTestEvaluation,
   type AutoTestResult,
+  type CreateTaskInput,
+  type DistillationStatus,
   type HumanActionPlan,
+  type ImprovementProposal,
   type OrcaAgentSummary,
   type OrcaOverview,
   type OrcaSendMessageResult,
@@ -27,6 +32,7 @@ import {
   type TestReport,
   type UiWsMessage,
 } from '@tododone/shared';
+import { AutonomyEngine } from './autonomy.js';
 import type { AppDatabase } from './db.js';
 import {
   analyzeHumanActionViaServer,
@@ -98,6 +104,7 @@ export class RealtimeHub {
   private closed = false;
   private dismissed: DismissedQuestionsState = { sessions: {}, inbox: {} };
   private mem0RecordedKeys = new Set<string>();
+  readonly autonomy: AutonomyEngine;
 
   constructor(
     private db: AppDatabase,
@@ -108,6 +115,28 @@ export class RealtimeHub {
     void syncMem0LlmConfig(this.db.getSettings());
     this.uiWss = new WebSocketServer({ noServer: true });
     this.runnerWss = new WebSocketServer({ noServer: true });
+    this.autonomy = new AutonomyEngine({
+      db: this.db,
+      isRunnerConnected: () => this.isRunnerConnected(),
+      getOrcaOverview: () => this.getOrcaOverview(),
+      callRunnerRpc: (method, payload, timeoutMs) => this.callRunnerRpc(method, payload, timeoutMs),
+      recallMemoryContext: (query, limit) => this.recallMemoryContext(query, limit),
+      createAndStartTask: (input, eventMessage) => {
+        const task = this.db.createTask(input);
+        const ev = this.db.addEvent(task.id, 'info', 'autonomy', eventMessage);
+        this.emitTaskUpdated(task);
+        this.emitTaskEvent(ev);
+        this.rememberMemoCreated(task);
+        if (task.status === 'queued') {
+          this.tryDispatchNext();
+        }
+        return task;
+      },
+      dismissOrcaSessionQuestion: (sessionId) => this.dismissOrcaSessionQuestion(sessionId),
+      clearDismissedOrcaSession: (sessionId) => this.clearDismissedOrcaSession(sessionId),
+      rememberHumanReply: (params) => this.rememberHumanReply(params),
+      broadcastAutonomy: (autonomy) => this.broadcastUi({ type: 'autonomy_updated', autonomy }),
+    });
 
     // Autopilot memo watcher: periodically picks up newly added / updated memos after debounce
     this.watchTimer = setInterval(() => {
@@ -122,6 +151,7 @@ export class RealtimeHub {
         runner: this.getRunnerStatus(),
         settings: this.db.getSettings(),
         orcaOverview: this.getOrcaOverview(),
+        autonomy: this.getAutonomyOverview(),
       };
       this.sendJson(ws, snapshot);
 
@@ -217,6 +247,74 @@ export class RealtimeHub {
 
   getOrcaOverview(): OrcaOverview {
     return this.orcaOverview;
+  }
+
+  getAutonomyOverview(): AutonomyOverview {
+    return this.autonomy.getOverview();
+  }
+
+  async runDistillation(opts?: {
+    force?: boolean;
+    trigger?: 'manual' | 'auto';
+    maxConversations?: number;
+    autoProposeAfter?: boolean;
+  }): Promise<DistillationStatus> {
+    return await this.autonomy.runDistillation(opts);
+  }
+
+  async runProposalGeneration(opts?: {
+    projectName?: string | null;
+    count?: number;
+  }): Promise<ImprovementProposal[]> {
+    return await this.autonomy.runProposalGeneration(opts);
+  }
+
+  selectProposalOption(proposalId: string, optionId: string): ImprovementProposal {
+    return this.autonomy.selectProposalOption(proposalId, optionId, 'user');
+  }
+
+  executeProposal(proposalId: string, optionId?: string): {
+    proposal: ImprovementProposal;
+    task: Task;
+  } {
+    return this.autonomy.executeProposal(proposalId, optionId);
+  }
+
+  dismissProposal(proposalId: string): ImprovementProposal {
+    return this.autonomy.dismissProposal(proposalId);
+  }
+
+  deleteProposal(proposalId: string): boolean {
+    return this.autonomy.deleteProposal(proposalId);
+  }
+
+  async autoSelectSessionOption(
+    sessionId: string,
+    opts: { sendNow?: boolean } = {},
+  ): Promise<AutoDecisionRecord | null> {
+    const cleanId = sessionId.startsWith('orca_session_id:')
+      ? sessionId.slice('orca_session_id:'.length)
+      : sessionId;
+    const plan = await this.analyzeSessionHumanAction(cleanId, false);
+    if (!plan || !plan.needsHumanAction || plan.options.length === 0) {
+      return null;
+    }
+    const loc = this.findAgentLocationInOverview(cleanId);
+    const projectName = loc?.project.name || 'プロジェクト';
+    const replyTarget = loc?.agent.replyTarget || `orca_session_id:${cleanId}`;
+    const canReply = loc ? loc.agent.canReply : true;
+    const fp = loc ? this.getOverviewFingerprint(loc.agent) : plan.messageHash;
+    const isFreshReply = this.baselineSessionFingerprints.get(cleanId) !== fp;
+    return await this.autonomy.evaluateOrcaQuestionAutoSelect({
+      sessionId: cleanId,
+      projectName,
+      sessionTitle: loc?.agent.title ?? null,
+      plan,
+      replyTarget,
+      canReply,
+      isFreshReply,
+      forceSend: Boolean(opts.sendNow),
+    });
   }
 
   private loadDismissedState(): DismissedQuestionsState {
@@ -581,6 +679,35 @@ export class RealtimeHub {
 
     this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
     this.broadcastUi({ type: 'orca_overview', overview: this.orcaOverview });
+
+    // Automatically select option via Mem0 when Orca asks a non-physical question
+    if (
+      settings.autoSelectOptionsEnabled &&
+      result.plan.needsHumanAction &&
+      result.plan.options.length > 0 &&
+      transcript.state !== 'working'
+    ) {
+      const isFreshReply = this.baselineSessionFingerprints.get(sessionId) !== overviewFingerprint;
+      const replyTarget = transcript.replyTarget || existingAgent?.replyTarget || null;
+      const canReply = Boolean(replyTarget && (transcript.canReply || existingAgent?.canReply));
+      void this.autonomy
+        .evaluateOrcaQuestionAutoSelect({
+          sessionId,
+          projectName,
+          sessionTitle: transcript.title || existingAgent?.title || null,
+          plan: result.plan,
+          replyTarget,
+          canReply,
+          isFreshReply,
+          forceSend: false,
+        })
+        .catch((err) => {
+          console.warn(
+            `[hub] Auto option selection skipped for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+
     return result.plan;
   }
 
@@ -1319,6 +1446,7 @@ export class RealtimeHub {
         if (msg.orcaOverview) {
           this.setOrcaOverview(msg.orcaOverview);
         }
+        this.autonomy.notifyRunnerConnected();
         this.tryDispatchNext();
         break;
       }
@@ -1373,6 +1501,7 @@ export class RealtimeHub {
         const updated = this.db.patchTask(msg.taskId, patch);
         if (updated) {
           this.emitTaskUpdated(updated);
+          this.autonomy.onTaskFinished(updated);
         }
         if (this.runnerStatus.activeTaskId === msg.taskId) {
           this.runnerStatus.activeTaskId = null;
@@ -1415,6 +1544,7 @@ export class RealtimeHub {
   close(): void {
     this.closed = true;
     clearInterval(this.watchTimer);
+    this.autonomy.close();
     this.rejectAllPendingRpcs('サーバー終了');
     for (const client of this.uiClients) {
       try {

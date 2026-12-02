@@ -1,13 +1,20 @@
 import type {
+  AutoOptionSelectionResult,
   AutoTestBugItem,
   AutoTestEvaluation,
   AutoTestJudgment,
   CriterionEvaluation,
+  DistillableConversation,
+  DistilledMemoryCategory,
+  DistilledMemoryFact,
   ExtractedQuestion,
   ExtractedQuestionOption,
   HumanActionKind,
   HumanActionPlan,
   HumanActionStep,
+  ImprovementProposal,
+  ImprovementProposalCategory,
+  ImprovementProposalOption,
   Mem0MemoryItem,
   OrcaOverview,
   ProjectTestabilityInfo,
@@ -1297,5 +1304,511 @@ export function normalizeAutoTestEvaluation(
     summary,
     bugs: passed ? [] : bugs,
     reportForOrca,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Orca / Antigravity Conversation Distillation -> Mem0 Facts
+// ---------------------------------------------------------------------------
+
+export function buildDistillConversationsSystemPrompt(): string {
+  return [
+    'あなたは「ユーザーの過去の Orca / Antigravity 対話ログから、長期記憶 (Mem0) に残すべき重要な知見だけを蒸留するアナリスト」です。',
+    '',
+    '【蒸留する対象（長期的に価値がある事実のみ）】',
+    '1. "preference": ユーザーの好み・UIデザイン方針・使い心地のこだわり・運用ルール（例: 操作ステップを最小限にしたい、iPad mini 1st gen 互換を重視、技術指示ではなく仕様で伝えたい、自動化を好む等）。',
+    '2. "environment": ユーザーの開発環境・ハードウェア・サーバー構成・常駐構成（例: intel-server-LZ, radeon-server, V100xN, TUF01 RTX 3060 Ti, Tailscale, GitHub Pages / Cloudflare Pages 等）。',
+    '3. "project_context": 各プロジェクトの目的・現在の到達点・重要要件。',
+    '4. "decision_pattern": 選択肢や判断を迫られたときの傾向（例: コストゼロ・セルフホスト・クライアント側完結・実機検証重視・確認なしで自動実行を好む等）。',
+    '5. "pain_point": ユーザーが不満・バグ・使いにくさとして繰り返し指摘したこと、今後改善余地が大きい課題。',
+    '',
+    '【除外すべきノイズ】',
+    '- 一時的なタイプミス、単純な挨拶（「できた？」「ありがとう」だけ等）、その場限りのデバッグコマンドやファイル行番号。',
+    '- 同じ内容の重複表現。1件1事実の簡潔で独立した日本語文（20〜140文字程度）に凝縮してください。',
+    '- 該当する学びがない会話からは無理に抽出せず、空配列 `[]` を返して構いません。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一の JSON オブジェクトで出力してください（前置き・解説不要）。',
+    '{',
+    '  "facts": [',
+    '    {',
+    '      "memory": "簡潔で独立した日本語の記憶文（主語・対象が明確なもの）",',
+    '      "category": "preference" | "environment" | "project_context" | "decision_pattern" | "pain_point",',
+    '      "project": "関連プロジェクト名（全体共通なら 全プロジェクト共通）",',
+    '      "confidence": 0から100の整数',
+    '    }',
+    '  ]',
+    '}',
+  ].join('\n');
+}
+
+export function buildDistillConversationsUserPrompt(
+  conversations: DistillableConversation[],
+): string {
+  const blocks: string[] = [];
+  for (const conv of conversations) {
+    const turnLines: string[] = [];
+    for (const t of conv.turns.slice(-14)) {
+      const roleLabel = t.role === 'user' ? 'ユーザー' : 'AI';
+      const maxLen = t.role === 'user' ? 420 : 280;
+      const body = t.text.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+      if (body) {
+        turnLines.push(`- ${roleLabel}: ${body}`);
+      }
+    }
+    if (turnLines.length === 0) continue;
+    blocks.push(
+      [
+        `### 会話 [${conv.source}] プロジェクト: ${conv.project} (${conv.updatedAt.slice(0, 10)})`,
+        `タイトル: ${conv.title.slice(0, 100)}`,
+        ...turnLines,
+      ].join('\n'),
+    );
+  }
+
+  return [
+    '以下の過去対話から、ユーザーの特徴・好み・環境・プロジェクト状況・判断傾向・改善課題を Mem0 用に蒸留してください（全体で最大 8 件まで、質の高い事実だけを厳選）。',
+    '',
+    blocks.join('\n\n'),
+  ].join('\n');
+}
+
+const VALID_DISTILLED_CATEGORIES = new Set<DistilledMemoryCategory>([
+  'preference',
+  'environment',
+  'project_context',
+  'decision_pattern',
+  'pain_point',
+]);
+
+export function normalizeDistilledFacts(
+  raw: { facts?: unknown } & Record<string, unknown>,
+  fallbackProject = '全プロジェクト共通',
+): DistilledMemoryFact[] {
+  const list = Array.isArray(raw.facts) ? raw.facts : [];
+  const out: DistilledMemoryFact[] = [];
+  const seen = new Set<string>();
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as {
+      memory?: unknown;
+      text?: unknown;
+      category?: unknown;
+      project?: unknown;
+      confidence?: unknown;
+    };
+    const memory = String(o.memory ?? o.text ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 220);
+    if (memory.length < 8) continue;
+    const key = memory.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const rawCat = typeof o.category === 'string' ? o.category.trim() : '';
+    const category: DistilledMemoryCategory = VALID_DISTILLED_CATEGORIES.has(
+      rawCat as DistilledMemoryCategory,
+    )
+      ? (rawCat as DistilledMemoryCategory)
+      : 'preference';
+
+    const project =
+      typeof o.project === 'string' && o.project.trim()
+        ? o.project.trim().slice(0, 60)
+        : fallbackProject;
+
+    const rawConf =
+      typeof o.confidence === 'number' && Number.isFinite(o.confidence)
+        ? Math.round(o.confidence)
+        : 80;
+    const confidence = Math.max(0, Math.min(100, rawConf));
+
+    out.push({ memory, category, project, confidence });
+    if (out.length >= 10) break;
+  }
+
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Autonomous Improvement Proposal Generation (with multi-option choices)
+// ---------------------------------------------------------------------------
+
+export interface ImprovementProposalGenerationInput {
+  memories: Mem0MemoryItem[];
+  overview: OrcaOverview;
+  existingTitles: string[];
+  targetProjectName?: string | null;
+  maxProposals?: number;
+}
+
+export function buildImprovementProposalsSystemPrompt(): string {
+  return [
+    'あなたは「ユーザーの長期記憶 (Mem0) と稼働中の Orca プロジェクト群を読み解き、ユーザーが言わなくても先回りして価値の高い改善案を提案する自律プロダクト企画者」です。',
+    '',
+    '【最重要ルール】',
+    '- 改善案および各選択肢の `specInstruction` には、コードの書き方・関数名・ライブラリ指定などの技術指示を**書かないでください**。すべて「利用者が何を見てどう操作し、どんな体験や効率化が得られるか」という純粋な**仕様・体験の言葉**で書いてください。',
+    '- Mem0 に蒸留されたユーザーの好み・悩み・運用環境・プロジェクト文脈にしっかり根ざした、具体的で今すぐ役に立つ改善案を作ってください（一般論や抽象的なスローガンは禁止）。',
+    '- 各改善案には、アプローチが異なる **2〜3 個の具体的な選択肢 (`options`)** を必ず含めてください（例: 最小手数で即効性重視の案 / 体験を根本から磨く案 / 完全自動化を広げる案）。',
+    '- すでに存在する改善案タイトルと重複する内容は避けてください。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一の JSON オブジェクトで出力してください（前置き・解説不要）。',
+    '{',
+    '  "proposals": [',
+    '    {',
+    '      "projectName": "対象プロジェクト名（一覧にあるプロジェクト名、または 全プロジェクト）",',
+    '      "title": "分かりやすい改善案のタイトル（36文字以内）",',
+    '      "category": "ux" | "automation" | "reliability" | "workflow" | "feature",',
+    '      "problem": "Mem0 の記憶や現状から見える課題・伸びしろ（平易な日本語1〜2文）",',
+    '      "memoryBasis": ["根拠となった Mem0 の記憶や過去の対話傾向1", "根拠2"],',
+    '      "options": [',
+    '        {',
+    '          "id": "opt-1",',
+    '          "label": "選択肢の短い見出し（32文字以内）",',
+    '          "summary": "この選択肢で何が変わるか（日本語1〜2文）",',
+    '          "pros": "主なメリット（1文）",',
+    '          "cons": "注意点・トレードオフ（1文）",',
+    '          "specInstruction": "この選択肢を実行する場合に Orca へ渡す、技術指定なしの具体的な仕様要望（2〜4文）"',
+    '        }',
+    '      ]',
+    '    }',
+    '  ]',
+    '}',
+  ].join('\n');
+}
+
+export function buildImprovementProposalsUserPrompt(
+  input: ImprovementProposalGenerationInput,
+): string {
+  const maxProposals = Math.max(1, Math.min(5, input.maxProposals ?? 3));
+
+  const memLines = input.memories
+    .slice(0, 40)
+    .map((m, idx) => {
+      const proj =
+        m.metadata && typeof m.metadata.project === 'string' && m.metadata.project.trim()
+          ? `[${m.metadata.project.trim()}] `
+          : '';
+      const cat =
+        m.metadata && typeof m.metadata.category === 'string' && m.metadata.category.trim()
+          ? `(${m.metadata.category.trim()}) `
+          : '';
+      return `${idx + 1}. ${proj}${cat}${m.memory.slice(0, 200)}`;
+    });
+
+  const projLines: string[] = [];
+  for (const proj of input.overview.projects) {
+    if (proj.name === '~') continue;
+    if (
+      input.targetProjectName &&
+      proj.name.toLowerCase() !== input.targetProjectName.toLowerCase()
+    ) {
+      continue;
+    }
+    const latestAgent = proj.worktrees.flatMap((w) => w.agents)[0];
+    const autoTestNote = latestAgent?.autoTest
+      ? ` / 自動テスト: ${latestAgent.autoTest.status} (${latestAgent.autoTest.summary.slice(0, 80)})`
+      : '';
+    const lastReply = latestAgent?.lastAssistantMessage
+      ? ` / 最新状況: ${latestAgent.lastAssistantMessage.replace(/\s+/g, ' ').slice(0, 140)}`
+      : '';
+    projLines.push(
+      `- ${proj.name}: ${proj.description?.slice(0, 160) || latestAgent?.title?.slice(0, 100) || '(概要なし)'}${autoTestNote}${lastReply}`,
+    );
+  }
+
+  const lines = [
+    `ユーザーの Mem0 記憶と進行中プロジェクトをもとに、価値の高い改善案を **${maxProposals} 件** 自動生成してください。`,
+    input.targetProjectName
+      ? `対象プロジェクト指定: 「${input.targetProjectName}」に絞って提案してください。`
+      : '複数の主要プロジェクト（ToDoDone 自体を含む）から最も効果が高いものをバランスよく選んでください。',
+    '',
+    '## Mem0 に蒸留されたユーザーの長期記憶',
+    memLines.length > 0 ? memLines.join('\n') : '(まだ記憶が少ないため、プロジェクト一覧から具体的に提案してください)',
+    '',
+    '## 現在の Orca プロジェクト一覧',
+    projLines.length > 0 ? projLines.join('\n') : '(登録済みプロジェクトなし)',
+  ];
+
+  if (input.existingTitles.length > 0) {
+    lines.push(
+      '',
+      '## 既存の改善案タイトル（重複禁止）',
+      ...input.existingTitles.slice(0, 25).map((t) => `- ${t}`),
+    );
+  }
+
+  lines.push('', 'JSON オブジェクトのみを出力してください。');
+  return lines.join('\n');
+}
+
+const VALID_PROPOSAL_CATEGORIES = new Set<ImprovementProposalCategory>([
+  'ux',
+  'automation',
+  'reliability',
+  'workflow',
+  'feature',
+]);
+
+export interface NormalizedProposalDraft {
+  projectName: string;
+  title: string;
+  category: ImprovementProposalCategory;
+  problem: string;
+  memoryBasis: string[];
+  options: ImprovementProposalOption[];
+}
+
+export function normalizeImprovementProposals(
+  raw: { proposals?: unknown } & Record<string, unknown>,
+  overview: OrcaOverview,
+  existingTitles: string[] = [],
+): NormalizedProposalDraft[] {
+  const list = Array.isArray(raw.proposals) ? raw.proposals : [];
+  const existingSet = new Set(existingTitles.map((t) => t.trim().toLowerCase()));
+  const knownProjects = overview.projects.filter((p) => p.name !== '~');
+  const out: NormalizedProposalDraft[] = [];
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    const title = String(o.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (title.length < 4) continue;
+    const titleKey = title.toLowerCase();
+    if (existingSet.has(titleKey)) continue;
+    existingSet.add(titleKey);
+
+    const rawProj = String(o.projectName ?? o.project ?? '').trim();
+    const matchedProj = knownProjects.find(
+      (p) => p.name.toLowerCase() === rawProj.toLowerCase(),
+    );
+    const projectName = matchedProj
+      ? matchedProj.name
+      : rawProj.slice(0, 60) || '全プロジェクト';
+
+    const rawCat = typeof o.category === 'string' ? o.category.trim() : '';
+    const category: ImprovementProposalCategory = VALID_PROPOSAL_CATEGORIES.has(
+      rawCat as ImprovementProposalCategory,
+    )
+      ? (rawCat as ImprovementProposalCategory)
+      : 'ux';
+
+    const problem =
+      String(o.problem ?? o.summary ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 280) || `${projectName} の使い勝手と自動化レベルをさらに高められます。`;
+
+    const memoryBasis = Array.isArray(o.memoryBasis)
+      ? o.memoryBasis
+          .map((m) => String(m ?? '').trim().slice(0, 140))
+          .filter(Boolean)
+          .slice(0, 4)
+      : [];
+
+    const rawOpts = Array.isArray(o.options) ? o.options : [];
+    const options: ImprovementProposalOption[] = [];
+    const seenLabels = new Set<string>();
+    for (let idx = 0; idx < rawOpts.length; idx++) {
+      const ro = rawOpts[idx];
+      if (!ro || typeof ro !== 'object') continue;
+      const roObj = ro as Record<string, unknown>;
+      const label = String(roObj.label ?? roObj.title ?? '').trim().slice(0, 48);
+      if (!label || seenLabels.has(label)) continue;
+      seenLabels.add(label);
+      const summary =
+        String(roObj.summary ?? roObj.description ?? label).trim().slice(0, 220);
+      const pros = String(roObj.pros ?? 'ユーザーの好み・運用方針に合致').trim().slice(0, 140);
+      const cons = String(roObj.cons ?? '挙動の確認が必要').trim().slice(0, 140);
+      const specInstruction =
+        String(roObj.specInstruction ?? summary).trim().slice(0, 600) || summary;
+      const optId =
+        typeof roObj.id === 'string' && roObj.id.trim()
+          ? roObj.id.trim().slice(0, 24)
+          : `opt-${idx + 1}`;
+      options.push({
+        id: optId,
+        label,
+        summary,
+        pros,
+        cons,
+        specInstruction,
+      });
+      if (options.length >= 3) break;
+    }
+
+    if (options.length < 2) {
+      const baseSummary = options[0]?.summary || problem;
+      if (options.length === 0) {
+        options.push({
+          id: 'opt-1',
+          label: '小さく素早く改善を反映',
+          summary: `${title} を最小限の変更で今すぐ使えるようにする。`,
+          pros: '既存操作を壊さずすぐ効果が出る',
+          cons: '拡張性は限定的',
+          specInstruction: `${projectName} にて「${title}」をシンプルに実現してください。${problem}`,
+        });
+      }
+      options.push({
+        id: 'opt-2',
+        label: '自動化まで含めてしっかり改善',
+        summary: `${baseSummary} に加え、確認レスで自動動作し結果が一目で分かる形に整える。`,
+        pros: '日々の手間を大きく減らせる',
+        cons: '変更範囲がやや広い',
+        specInstruction: `${projectName} にて「${title}」を自動化・視認性まで含めて整備してください。${problem}`,
+      });
+    }
+
+    out.push({
+      projectName,
+      title,
+      category,
+      problem,
+      memoryBasis,
+      options,
+    });
+    if (out.length >= 5) break;
+  }
+
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Automatic Option Selection powered by Mem0
+// ---------------------------------------------------------------------------
+
+export interface AutoSelectOptionInput {
+  mode: 'proposal' | 'orca_question';
+  projectName: string;
+  headline: string;
+  contextSummary: string;
+  actionKind?: HumanActionKind;
+  options: Array<{
+    id?: string;
+    label: string;
+    detail?: string;
+    recommended?: boolean;
+  }>;
+  memoryContext?: string | null;
+}
+
+export function buildAutoSelectOptionSystemPrompt(): string {
+  return [
+    'あなたは「ユーザーの長期記憶 (Mem0) に基づいて、提示された選択肢の中からユーザー本人が選びそうな最適解を自動選択する代理意思決定アシスタント」です。',
+    '',
+    '【判断ルール】',
+    '- ユーザーの好み・過去の意思決定パターン・環境前提 (Mem0) に最も整合する選択肢を 1 つ選んでください（`selectedIndex` は 0 始まりの整数）。',
+    '- `reason` には「なぜこの選択肢を選んだか」を、Mem0 の記憶と結び付けて平易な日本語 1〜2 文で説明してください。',
+    '- `memoryBasis` には判断の決め手になった Mem0 の記憶・傾向を 1〜3 個、短く引用してください。',
+    '- **安全性ルール（特に `orca_question` モード）**:',
+    '  - 物理デバイスの操作確認（「電源を入れた」「USBを繋いだ」「実機で試した」等）、本番データ削除、課金・外部アカウント操作が必要な場合は、必ず `"canAutoSelect": false` にしてください（自動で嘘の「完了しました」を送信しないこと）。',
+    '  - 設計方針・UI・機能優先度・おすすめ案の選択・通常の開発続行承認など、ソフトウェア仕様の判断であれば `"canAutoSelect": true` にして積極的に選んでください。',
+    '- `proposal` モード（改善案の選択肢比較）では、必ず最善の 1 案を選び `"canAutoSelect": true` にしてください。',
+    '',
+    '【出力フォーマット】',
+    '必ず以下のキーのみを含む単一の JSON オブジェクトで出力してください（前置き・解説不要）。',
+    '{',
+    '  "canAutoSelect": true または false,',
+    '  "selectedIndex": 0から選択肢数-1の整数,',
+    '  "confidence": 0から100の整数,',
+    '  "reason": "この選択肢を自動選択した理由（日本語1〜2文）",',
+    '  "memoryBasis": ["根拠になったMem0の記憶や傾向1"],',
+    '  "safetyNote": "canAutoSelectがfalseの場合のみ、人間確認が必要な理由（trueなら空文字）"',
+    '}',
+  ].join('\n');
+}
+
+export function buildAutoSelectOptionUserPrompt(input: AutoSelectOptionInput): string {
+  const optionLines = input.options.map((opt, idx) => {
+    const rec = opt.recommended ? ' [推奨]' : '';
+    const detail = opt.detail ? `\n    詳細: ${opt.detail.slice(0, 240)}` : '';
+    return `[${idx}] ${opt.label}${rec}${detail}`;
+  });
+
+  const lines = [
+    `モード: ${input.mode === 'proposal' ? '改善案の選択肢自動決定' : 'Orcaエージェント質問への自動回答選択'}`,
+    `プロジェクト: ${input.projectName}`,
+    input.actionKind ? `アクション種別: ${input.actionKind}` : '',
+    `件名: ${input.headline}`,
+    input.memoryContext?.trim() ? `\n${input.memoryContext.trim()}` : '',
+    '',
+    '## 状況・質問内容',
+    input.contextSummary.slice(0, 1800),
+    '',
+    '## 選択肢一覧',
+    ...optionLines,
+    '',
+    'Mem0 の記憶に照らして最適な選択肢を JSON で決定してください。',
+  ].filter(Boolean);
+
+  return lines.join('\n');
+}
+
+export function normalizeAutoOptionSelection(
+  raw: Partial<AutoOptionSelectionResult> & Record<string, unknown>,
+  input: AutoSelectOptionInput,
+): AutoOptionSelectionResult {
+  const count = input.options.length;
+  const fallbackIdx = Math.max(
+    0,
+    input.options.findIndex((o) => o.recommended),
+  );
+
+  let selectedIndex =
+    typeof raw.selectedIndex === 'number' && Number.isFinite(raw.selectedIndex)
+      ? Math.round(raw.selectedIndex)
+      : fallbackIdx;
+  if (selectedIndex < 0 || selectedIndex >= count) {
+    selectedIndex = fallbackIdx;
+  }
+
+  // Hard safety guard: never auto-send physical device_action replies
+  const isPhysicalDeviceAction =
+    input.mode === 'orca_question' && input.actionKind === 'device_action';
+  const canAutoSelect =
+    input.mode === 'proposal'
+      ? true
+      : isPhysicalDeviceAction
+        ? false
+        : Boolean(raw.canAutoSelect);
+
+  const rawConf =
+    typeof raw.confidence === 'number' && Number.isFinite(raw.confidence)
+      ? Math.round(raw.confidence)
+      : canAutoSelect
+        ? 80
+        : 45;
+  const confidence = Math.max(0, Math.min(100, rawConf));
+
+  const chosen = input.options[selectedIndex];
+  const reason =
+    typeof raw.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim().slice(0, 260)
+      : `過去の対話から蒸留した Mem0 の傾向に最も合致するため「${chosen?.label ?? '案1'}」を自動選択しました。`;
+
+  const memoryBasis = Array.isArray(raw.memoryBasis)
+    ? raw.memoryBasis
+        .map((m) => String(m ?? '').trim().slice(0, 140))
+        .filter(Boolean)
+        .slice(0, 4)
+    : [];
+
+  const safetyNote = isPhysicalDeviceAction
+    ? 'PC・実機デバイスの物理操作を含むため、自動送信せず確認待ちにしました。'
+    : typeof raw.safetyNote === 'string' && raw.safetyNote.trim()
+      ? raw.safetyNote.trim().slice(0, 180)
+      : null;
+
+  return {
+    canAutoSelect,
+    selectedIndex,
+    selectedOptionId: chosen?.id ?? null,
+    reason,
+    confidence,
+    memoryBasis,
+    safetyNote,
   };
 }
