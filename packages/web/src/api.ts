@@ -230,6 +230,21 @@ export const api = {
         body: '{}',
       },
     ),
+  observeProposal: (
+    proposalId: string,
+    payload: {
+      outcome: 'positive' | 'neutral' | 'negative';
+      source?: 'screen_ui' | 'runtime_probe' | 'auto_test';
+      summary?: string;
+    },
+  ) =>
+    request<{ ok: boolean; proposal: ImprovementProposal; autonomy: AutonomyOverview }>(
+      `/api/autonomy/proposals/${encodeURIComponent(proposalId)}/observe`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
   deleteProposal: (proposalId: string) =>
     request<{ ok: boolean; autonomy: AutonomyOverview }>(
       `/api/autonomy/proposals/${encodeURIComponent(proposalId)}`,

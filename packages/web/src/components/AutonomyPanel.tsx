@@ -12,12 +12,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  AutoDecisionRecord,
-  AutonomyOverview,
-  ImprovementProposal,
-  ImprovementProposalCategory,
-  Mem0HealthStatus,
+import {
+  sortProposalsByEffectiveness,
+  type AutoDecisionRecord,
+  type AutonomyOverview,
+  type ImprovementProposal,
+  type ImprovementProposalCategory,
+  type Mem0HealthStatus,
+  type ProposalEffectivenessEvaluation,
 } from '@tododone/shared';
 
 interface AutonomyPanelProps {
@@ -96,6 +98,50 @@ function getProposalStatusMeta(p: ImprovementProposal): {
   };
 }
 
+function getEffectivenessMeta(eff?: ProposalEffectivenessEvaluation | null): {
+  label: string;
+  style: React.CSSProperties;
+} {
+  if (!eff || eff.grade === 'unevaluated') {
+    return {
+      label: '優先度: 低 · 未評価',
+      style: {
+        backgroundColor: 'var(--bg-subtle)',
+        color: 'var(--ink-3)',
+        borderColor: 'var(--border)',
+      },
+    };
+  }
+  if (eff.grade === 'high' || eff.priorityTier === 'high') {
+    return {
+      label: `優先度: 高 · 高効果${eff.score !== null ? ` (${eff.score}点)` : ''}`,
+      style: {
+        backgroundColor: 'var(--done-bg)',
+        color: 'var(--done)',
+        borderColor: 'var(--done-border)',
+      },
+    };
+  }
+  if (eff.grade === 'medium' || eff.priorityTier === 'medium') {
+    return {
+      label: `優先度: 標準 · 中効果${eff.score !== null ? ` (${eff.score}点)` : ''}`,
+      style: {
+        backgroundColor: 'var(--live-bg)',
+        color: 'var(--live)',
+        borderColor: 'var(--live-border)',
+      },
+    };
+  }
+  return {
+    label: `自動降格 · 低効果${eff.score !== null ? ` (${eff.score}点)` : ''}`,
+    style: {
+      backgroundColor: 'var(--danger-bg)',
+      color: 'var(--danger)',
+      borderColor: 'var(--danger-border)',
+    },
+  };
+}
+
 export function AutonomyPanel({
   autonomy,
   mem0Health,
@@ -116,10 +162,16 @@ export function AutonomyPanel({
   const [busyDecisionId, setBusyDecisionId] = useState<string | null>(null);
 
   const dist = autonomy.distillation;
-  const visibleProposals = autonomy.proposals.filter((p) =>
-    showDismissed ? true : p.status !== 'dismissed',
+  const visibleProposals = sortProposalsByEffectiveness(
+    autonomy.proposals.filter((p) => (showDismissed ? true : p.status !== 'dismissed')),
   );
   const dismissedCount = autonomy.proposals.filter((p) => p.status === 'dismissed').length;
+  const highPriorityCount = visibleProposals.filter(
+    (p) => p.effectiveness?.priorityTier === 'high',
+  ).length;
+  const demotedCount = visibleProposals.filter(
+    (p) => p.effectiveness?.demoted || p.effectiveness?.priorityTier === 'demoted',
+  ).length;
 
   const wrapProposalBusy = async (id: string, fn: () => Promise<void>) => {
     if (busyProposalId) return;
@@ -223,10 +275,25 @@ export function AutonomyPanel({
 
       {/* 2. Autonomous Improvement Proposals with Auto-Selected Options */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between px-0.5">
-          <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
-            自動生成された改善案と自動選択結果 ({visibleProposals.length})
-          </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+              自動生成された改善案と自動選択結果 ({visibleProposals.length})
+            </h3>
+            <span className="font-mono-data rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--ink-3)]">
+              効果・優先度順（自動並び替え）
+            </span>
+            {highPriorityCount > 0 && (
+              <span className="font-mono-data rounded bg-[var(--done-bg)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--done)]">
+                高優先 {highPriorityCount}
+              </span>
+            )}
+            {demotedCount > 0 && (
+              <span className="font-mono-data rounded bg-[var(--danger-bg)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--danger)]">
+                自動降格 {demotedCount}
+              </span>
+            )}
+          </div>
           {dismissedCount > 0 && (
             <button
               type="button"
@@ -256,6 +323,9 @@ export function AutonomyPanel({
         ) : (
           visibleProposals.map((proposal) => {
             const statusMeta = getProposalStatusMeta(proposal);
+            const effMeta = getEffectivenessMeta(proposal.effectiveness);
+            const eff = proposal.effectiveness ?? null;
+            const isDemoted = Boolean(eff?.demoted || eff?.priorityTier === 'demoted');
             const selectedOpt =
               proposal.options.find((o) => o.id === proposal.selectedOptionId) ?? null;
             const isBusy = busyProposalId === proposal.id;
@@ -263,7 +333,11 @@ export function AutonomyPanel({
             return (
               <article
                 key={proposal.id}
-                className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)]"
+                className={`overflow-hidden rounded-2xl border bg-[var(--bg-surface)] ${
+                  isDemoted
+                    ? 'border-dashed border-[var(--border-strong)] opacity-80'
+                    : 'border-[var(--border)]'
+                }`}
               >
                 <div className="space-y-3.5 p-4 sm:p-5">
                   {/* Proposal Header */}
@@ -272,6 +346,12 @@ export function AutonomyPanel({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono-data rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--ink)]">
                           {proposal.projectName}
+                        </span>
+                        <span
+                          className="font-mono-data rounded border px-2 py-0.5 text-[11px] font-semibold"
+                          style={effMeta.style}
+                        >
+                          {effMeta.label}
                         </span>
                         {(proposal.severity === 'critical' || proposal.severity === 'major') && (
                           <span
@@ -314,6 +394,32 @@ export function AutonomyPanel({
                         <p className="text-[12px] leading-relaxed text-[var(--danger)]">
                           検出根拠: {proposal.issueEvidence}
                         </p>
+                      )}
+
+                      {/* Automatic Effectiveness Evaluation & Evidence Basis */}
+                      {eff && (
+                        <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[12px]">
+                          <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--ink)]">
+                            <span>効果評価の根拠</span>
+                            {eff.executionSuccessRate !== null && (
+                              <span className="font-mono-data tabular-nums text-[11px] font-normal text-[var(--ink-2)]">
+                                過去実行成功率 {eff.executionSuccessRate}%
+                              </span>
+                            )}
+                            {eff.observedPassRate !== null && (
+                              <span className="font-mono-data tabular-nums text-[11px] font-normal text-[var(--ink-2)]">
+                                画面・動作観測 {eff.observedPassRate}%
+                              </span>
+                            )}
+                          </div>
+                          {eff.basis.length > 0 && (
+                            <ul className="mt-1 space-y-0.5 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
+                              {eff.basis.map((line, bIdx) => (
+                                <li key={bIdx}>・{line}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                       )}
                     </div>
 

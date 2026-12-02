@@ -284,6 +284,15 @@ export class RealtimeHub {
     return this.autonomy.dismissProposal(proposalId);
   }
 
+  recordProposalObservation(params: {
+    proposalId: string;
+    outcome: import('@tododone/shared').ProposalObservationOutcome;
+    source?: import('@tododone/shared').ProposalObservationRecord['source'];
+    summary?: string;
+  }): ImprovementProposal {
+    return this.autonomy.recordProposalObservation(params);
+  }
+
   deleteProposal(proposalId: string): boolean {
     return this.autonomy.deleteProposal(proposalId);
   }
@@ -507,6 +516,7 @@ export class RealtimeHub {
     const decorated = this.decorateOverviewWithHumanActions(overview);
     this.orcaOverview = decorated;
     this.broadcastUi({ type: 'orca_overview', overview: decorated });
+    this.autonomy.onOrcaOverviewUpdated();
     void this.scheduleHumanActionAnalysis();
     void this.scheduleAutoTestForNewReplies();
   }
@@ -779,6 +789,9 @@ export class RealtimeHub {
     }
     this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
     this.broadcastUi({ type: 'orca_overview', overview: this.orcaOverview });
+    if (result.status !== 'judging' && result.status !== 'running') {
+      this.autonomy.onOrcaOverviewUpdated();
+    }
   }
 
   /**
@@ -1488,6 +1501,9 @@ export class RealtimeHub {
       case 'iteration_upsert': {
         const saved = this.db.upsertIteration(msg.iteration);
         this.emitIterationUpdated(saved);
+        if (saved.testReport || saved.feedback) {
+          this.autonomy.recalculateProposalEffectiveness(true);
+        }
         break;
       }
       case 'task_finished': {

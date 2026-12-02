@@ -1821,7 +1821,7 @@
       if (props[i].status !== 'dismissed') visibleProps.push(props[i]);
     }
 
-    html.push('<div class="auto-section-title">自動生成された改善案と自動選択結果 (' + visibleProps.length + ')</div>');
+    html.push('<div class="auto-section-title">自動生成された改善案と自動選択結果 (' + visibleProps.length + ') · 効果・優先度順</div>');
     if (visibleProps.length === 0) {
       html.push(
         '<div class="empty-box">' +
@@ -1838,6 +1838,24 @@
       for (i = 0; i < visibleProps.length; i++) {
         var p = visibleProps[i];
         var pBusy = state.autonomyBusyId === p.id;
+        var eff = p.effectiveness || null;
+        var effLabel = '優先度: 低 · 未評価';
+        var effCls = 'auto-badge';
+        var isDemoted = false;
+        if (eff && eff.grade !== 'unevaluated') {
+          var scoreStr = typeof eff.score === 'number' ? ' (' + eff.score + '点)' : '';
+          if (eff.grade === 'high' || eff.priorityTier === 'high') {
+            effLabel = '優先度: 高 · 高効果' + scoreStr;
+            effCls = 'auto-badge is-selected';
+          } else if (eff.grade === 'medium' || eff.priorityTier === 'medium') {
+            effLabel = '優先度: 標準 · 中効果' + scoreStr;
+            effCls = 'auto-badge is-live';
+          } else {
+            effLabel = '自動降格 · 低効果' + scoreStr;
+            effCls = 'auto-badge is-unsafe';
+            isDemoted = true;
+          }
+        }
         var stLabel =
           p.status === 'applied'
             ? '反映済'
@@ -1855,9 +1873,10 @@
               ? 'auto-badge is-selected'
               : 'auto-badge';
 
-        html.push('<div class="auto-panel-card">');
+        html.push('<div class="auto-panel-card"' + (isDemoted ? ' style="opacity:0.8;"' : '') + '>');
         html.push('<div>');
         html.push('<span class="auto-badge mono">' + escapeHtml(p.projectName) + '</span>');
+        html.push('<span class="' + effCls + '">' + escapeHtml(effLabel) + '</span>');
         if (p.severity === 'critical' || p.severity === 'major') {
           html.push('<span class="auto-badge is-unsafe">' + (p.severity === 'critical' ? '致命的' : '重大') + '</span>');
         }
@@ -1870,6 +1889,18 @@
         html.push('<div style="font-size:13px;margin-top:4px;opacity:0.85;">' + escapeHtml(p.problem) + '</div>');
         if (p.issueEvidence) {
           html.push('<div style="font-size:12px;margin-top:4px;color:#b91c1c;">根拠: ' + escapeHtml(p.issueEvidence) + '</div>');
+        }
+        if (eff && eff.basis && eff.basis.length > 0) {
+          html.push('<div class="auto-reason-box" style="margin-top:6px;">');
+          html.push(
+            '<strong>効果評価の根拠</strong>' +
+              (typeof eff.executionSuccessRate === 'number' ? ' · 実行成功率 ' + eff.executionSuccessRate + '%' : '') +
+              (typeof eff.observedPassRate === 'number' ? ' · 画面観測 ' + eff.observedPassRate + '%' : '')
+          );
+          for (j = 0; j < eff.basis.length; j++) {
+            html.push('<div style="margin-top:2px;">・' + escapeHtml(eff.basis[j]) + '</div>');
+          }
+          html.push('</div>');
         }
 
         var basis = p.memoryBasis || [];

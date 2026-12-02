@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  evaluateProposalsEffectiveness,
   formatMem0ContextBlock,
   INITIAL_DISTILLATION_STATUS,
   type AppSettings,
@@ -18,8 +19,11 @@ import {
   type NormalizedProposalDraft,
   type OrcaOverview,
   type OrcaSendMessageResult,
+  type ProposalObservationOutcome,
+  type ProposalObservationRecord,
   type RunnerRpcMethod,
   type Task,
+  type TaskIteration,
 } from '@tododone/shared';
 import type { AppDatabase } from './db.js';
 import {
@@ -37,6 +41,7 @@ import {
 const DISTILLED_WATERMARK_KV = 'distilled_conversations_v1';
 const DISTILLATION_STATUS_KV = 'distillation_status_v1';
 const PROPOSAL_META_KV = 'autonomy_proposal_meta_v1';
+const PROPOSAL_OBSERVATIONS_KV = 'autonomy_proposal_observations_v1';
 
 export interface AutonomyHost {
   db: AppDatabase;
@@ -153,6 +158,8 @@ export class AutonomyEngine {
   private lastProposalNote: string | null = null;
   private lastProposalError: string | null = null;
   private distilledMap: Record<string, string> = {};
+  private observations: ProposalObservationRecord[] = [];
+  private lastRankingFingerprint = '';
   private activeDistillPromise: Promise<DistillationStatus> | null = null;
   private activeProposePromise: Promise<ImprovementProposal[]> | null = null;
   private decisionInFlight = new Set<string>();
@@ -208,6 +215,144 @@ export class AutonomyEngine {
     } catch {
       // ignore
     }
+
+    try {
+      const rawObs = this.host.db.getKv(PROPOSAL_OBSERVATIONS_KV);
+      if (rawObs) {
+        const parsed = JSON.parse(rawObs) as ProposalObservationRecord[];
+        if (Array.isArray(parsed)) {
+          this.observations = parsed.slice(0, 200);
+        }
+      }
+    } catch {
+      this.observations = [];
+    }
+  }
+
+  private saveObservations(): void {
+    try {
+      this.host.db.setKv(PROPOSAL_OBSERVATIONS_KV, JSON.stringify(this.observations.slice(0, 200)));
+    } catch {
+      // ignore
+    }
+  }
+
+  private buildProposalRankingFingerprint(proposals: ImprovementProposal[]): string {
+    return proposals
+      .map(
+        (p) =>
+          `${p.id}:${p.status}:${p.effectiveness?.grade ?? ''}:${p.effectiveness?.priorityTier ?? ''}:${p.effectiveness?.score ?? ''}:${p.effectiveness?.evaluatedSamples ?? 0}`,
+      )
+      .join('|');
+  }
+
+  private evaluateStoredProposals(persistChanges = false): {
+    ranked: ImprovementProposal[];
+    changed: boolean;
+  } {
+    const rawProposals = this.host.db.listProposals(60);
+    if (rawProposals.length === 0) {
+      this.lastRankingFingerprint = '';
+      return { ranked: [], changed: false };
+    }
+
+    const tasks = this.host.db.listTasks();
+    const iterationsByTaskId: Record<string, TaskIteration[]> = {};
+    for (const task of tasks) {
+      if (
+        task.status === 'done' ||
+        task.status === 'failed' ||
+        task.status === 'blocked' ||
+        task.status === 'needs_review'
+      ) {
+        iterationsByTaskId[task.id] = this.host.db.listIterations(task.id);
+      }
+    }
+
+    const ranked = evaluateProposalsEffectiveness({
+      proposals: rawProposals,
+      tasks,
+      iterationsByTaskId,
+      orcaOverview: this.host.getOrcaOverview(),
+      observations: this.observations,
+    });
+
+    const fingerprint = this.buildProposalRankingFingerprint(ranked);
+    const changed = fingerprint !== this.lastRankingFingerprint;
+    this.lastRankingFingerprint = fingerprint;
+
+    if (persistChanges) {
+      const prevById = new Map(rawProposals.map((p) => [p.id, p]));
+      for (const p of ranked) {
+        const prev = prevById.get(p.id);
+        const prevEff = prev?.effectiveness;
+        const nextEff = p.effectiveness;
+        const effChanged =
+          prevEff?.grade !== nextEff?.grade ||
+          prevEff?.priorityTier !== nextEff?.priorityTier ||
+          prevEff?.score !== nextEff?.score ||
+          prevEff?.evaluatedSamples !== nextEff?.evaluatedSamples ||
+          prevEff?.demoted !== nextEff?.demoted ||
+          (prevEff?.basis ?? []).join('\n') !== (nextEff?.basis ?? []).join('\n');
+        if (effChanged) {
+          this.host.db.upsertProposal(p);
+        }
+      }
+    }
+
+    return { ranked, changed };
+  }
+
+  recalculateProposalEffectiveness(broadcastIfChanged = true): ImprovementProposal[] {
+    const { ranked, changed } = this.evaluateStoredProposals(true);
+    if (broadcastIfChanged && changed) {
+      this.emitUpdate();
+    }
+    return ranked;
+  }
+
+  onOrcaOverviewUpdated(): void {
+    this.recalculateProposalEffectiveness(true);
+  }
+
+  private appendObservation(record: Omit<ProposalObservationRecord, 'id' | 'createdAt'>): ProposalObservationRecord {
+    const full: ProposalObservationRecord = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      ...record,
+    };
+    this.observations = [full, ...this.observations].slice(0, 200);
+    this.saveObservations();
+    return full;
+  }
+
+  recordProposalObservation(params: {
+    proposalId: string;
+    outcome: ProposalObservationOutcome;
+    source?: ProposalObservationRecord['source'];
+    summary?: string;
+  }): ImprovementProposal {
+    const existing = this.host.db.getProposal(params.proposalId);
+    if (!existing) {
+      throw new Error('改善案が見つかりません。');
+    }
+    const defaultSummary =
+      params.outcome === 'positive'
+        ? '画面上の観測で改善効果を確認しました。'
+        : params.outcome === 'negative'
+          ? '画面上の観測で効果が低い・不要と判断されました。'
+          : '画面上で状態を確認しました。';
+    this.appendObservation({
+      proposalId: existing.id,
+      projectName: existing.projectName,
+      category: existing.category,
+      source: params.source ?? 'screen_ui',
+      outcome: params.outcome,
+      summary: (params.summary?.trim() || defaultSummary).slice(0, 200),
+    });
+    const ranked = this.recalculateProposalEffectiveness(false);
+    this.emitUpdate();
+    return ranked.find((p) => p.id === existing.id) ?? existing;
   }
 
   private saveDistilledMap(): void {
@@ -242,13 +387,14 @@ export class AutonomyEngine {
   }
 
   getOverview(): AutonomyOverview {
+    const { ranked } = this.evaluateStoredProposals(false);
     return {
       distillation: { ...this.distillation, recentFacts: [...this.distillation.recentFacts] },
       generatingProposals: this.generatingProposals,
       lastProposalRunAt: this.lastProposalRunAt,
       lastProposalNote: this.lastProposalNote,
       lastProposalError: this.lastProposalError,
-      proposals: this.host.db.listProposals(60),
+      proposals: ranked,
       autoDecisions: this.host.db.listAutoDecisions(50),
     };
   }
@@ -785,6 +931,7 @@ export class AutonomyEngine {
           : null;
       this.generatingProposals = false;
       this.saveProposalMeta();
+      this.recalculateProposalEffectiveness(false);
       this.emitUpdate();
 
       // Optional: if user explicitly enabled full auto-dispatch, only auto-execute major/critical issues when strict mode is on
@@ -897,8 +1044,17 @@ export class AutonomyEngine {
       linkedTaskId: task.id,
       executionSummary: `選択案「${chosen.label}」を Orca 実行キューへ投入しました。`,
     })!;
+    this.appendObservation({
+      proposalId: existing.id,
+      projectName: existing.projectName,
+      category: existing.category,
+      source: 'screen_ui',
+      outcome: 'positive',
+      summary: `画面上で「${chosen.label}」の実行を開始しました。`,
+    });
+    const ranked = this.recalculateProposalEffectiveness(false);
     this.emitUpdate();
-    return { proposal: updated, task };
+    return { proposal: ranked.find((p) => p.id === updated.id) ?? updated, task };
   }
 
   dismissProposal(proposalId: string): ImprovementProposal {
@@ -906,36 +1062,55 @@ export class AutonomyEngine {
       status: 'dismissed',
     });
     if (!updated) throw new Error('改善案が見つかりません。');
+    this.appendObservation({
+      proposalId: updated.id,
+      projectName: updated.projectName,
+      category: updated.category,
+      source: 'screen_ui',
+      outcome: 'negative',
+      summary: '画面上で見送り（低優先・不要）と判断されました。',
+    });
+    const ranked = this.recalculateProposalEffectiveness(false);
     this.emitUpdate();
-    return updated;
+    return ranked.find((p) => p.id === updated.id) ?? updated;
   }
 
   deleteProposal(proposalId: string): boolean {
     const ok = this.host.db.deleteProposal(proposalId);
-    if (ok) this.emitUpdate();
+    if (ok) {
+      this.recalculateProposalEffectiveness(false);
+      this.emitUpdate();
+    }
     return ok;
   }
 
   onTaskFinished(task: Task): void {
     const proposals = this.host.db.listProposals(60);
     const linked = proposals.find((p) => p.linkedTaskId === task.id);
-    if (!linked) return;
-    if (task.status === 'done') {
-      this.host.db.patchProposal(linked.id, {
-        status: 'applied',
-        executionSummary: `Orca での実装と自動テストが完了しました（Done）。`,
-      });
-      this.emitUpdate();
-    } else if (task.status === 'failed') {
-      this.host.db.patchProposal(linked.id, {
-        status: 'failed',
-        executionSummary: task.lastError || '実行中にエラーが発生しました。',
-      });
-      this.emitUpdate();
-    } else if (task.status === 'needs_review' || task.status === 'blocked') {
-      this.host.db.patchProposal(linked.id, {
-        executionSummary: 'Orca 側での作業が完了・確認待ちになっています。',
-      });
+    let patchedLinked = false;
+    if (linked) {
+      if (task.status === 'done') {
+        this.host.db.patchProposal(linked.id, {
+          status: 'applied',
+          executionSummary: `Orca での実装と自動テストが完了しました（Done）。`,
+        });
+        patchedLinked = true;
+      } else if (task.status === 'failed') {
+        this.host.db.patchProposal(linked.id, {
+          status: 'failed',
+          executionSummary: task.lastError || '実行中にエラーが発生しました。',
+        });
+        patchedLinked = true;
+      } else if (task.status === 'needs_review' || task.status === 'blocked') {
+        this.host.db.patchProposal(linked.id, {
+          executionSummary: 'Orca 側での作業が完了・確認待ちになっています。',
+        });
+        patchedLinked = true;
+      }
+    }
+    // Always re-evaluate proposal effectiveness as execution results accumulate
+    const { changed } = this.evaluateStoredProposals(true);
+    if (patchedLinked || changed) {
       this.emitUpdate();
     }
   }

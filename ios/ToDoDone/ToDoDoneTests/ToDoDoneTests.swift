@@ -197,6 +197,17 @@ final class ToDoDoneTests: XCTestCase {
                 "status": "selected",
                 "linkedTaskId": null,
                 "executionSummary": null,
+                "effectiveness": {
+                  "grade": "high",
+                  "priorityTier": "high",
+                  "score": 91,
+                  "evaluatedSamples": 4,
+                  "executionSuccessRate": 90,
+                  "observedPassRate": 92,
+                  "demoted": false,
+                  "basis": ["対象プロジェクトの過去タスク実行結果: 完了 2件 / 失敗・中断 0件"],
+                  "updatedAt": "2026-12-02T14:05:00.000Z"
+                },
                 "model": "inkling-2-mini",
                 "createdAt": "2026-12-02T14:05:00.000Z",
                 "updatedAt": "2026-12-02T14:05:00.000Z"
@@ -214,6 +225,9 @@ final class ToDoDoneTests: XCTestCase {
         XCTAssertEqual(autonomy.distillation.memoriesAdded, 24)
         XCTAssertEqual(autonomy.proposals.count, 1)
         XCTAssertEqual(autonomy.proposals[0].severityLabel, "重大")
+        XCTAssertEqual(autonomy.proposals[0].effectiveness?.grade, "high")
+        XCTAssertEqual(autonomy.proposals[0].effectiveness?.score, 91)
+        XCTAssertEqual(autonomy.proposals[0].effectiveness?.badgeLabel, "高優先 · 高効果 (91点)")
         XCTAssertEqual(autonomy.proposals[0].selectedOption?.label, "自動選択して一覧表示")
         XCTAssertTrue(AppSettings.default.proposeOnlyMajorIssues)
     }

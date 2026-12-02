@@ -633,7 +633,7 @@ export function createAppServer(options: ServerOptions = {}) {
       }
 
       const proposalMatch = pathname.match(
-        /^\/api\/autonomy\/proposals\/([^/]+)(?:\/(select|execute|dismiss))?$/,
+        /^\/api\/autonomy\/proposals\/([^/]+)(?:\/(select|execute|dismiss|observe))?$/,
       );
       if (proposalMatch) {
         const proposalId = decodeURIComponent(proposalMatch[1]);
@@ -672,6 +672,30 @@ export function createAppServer(options: ServerOptions = {}) {
 
         if (propAction === 'dismiss' && method === 'POST') {
           const proposal = hub.dismissProposal(proposalId);
+          sendJson(res, 200, { ok: true, proposal, autonomy: hub.getAutonomyOverview() });
+          return;
+        }
+
+        if (propAction === 'observe' && method === 'POST') {
+          const body = await readJsonBody<{
+            outcome?: 'positive' | 'neutral' | 'negative';
+            source?: 'screen_ui' | 'runtime_probe' | 'auto_test';
+            summary?: string;
+          }>(req);
+          if (
+            body.outcome !== 'positive' &&
+            body.outcome !== 'neutral' &&
+            body.outcome !== 'negative'
+          ) {
+            sendJson(res, 400, { error: 'outcome は positive / neutral / negative で指定してください。' });
+            return;
+          }
+          const proposal = hub.recordProposalObservation({
+            proposalId,
+            outcome: body.outcome,
+            source: body.source ?? 'screen_ui',
+            summary: body.summary,
+          });
           sendJson(res, 200, { ok: true, proposal, autonomy: hub.getAutonomyOverview() });
           return;
         }

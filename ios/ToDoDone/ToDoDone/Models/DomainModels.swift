@@ -855,6 +855,31 @@ struct ImprovementProposalOption: Codable, Hashable, Sendable, Identifiable {
     let specInstruction: String
 }
 
+struct ProposalEffectivenessEvaluation: Codable, Hashable, Sendable {
+    let grade: String // "high" | "medium" | "low" | "unevaluated"
+    let priorityTier: String // "high" | "medium" | "low" | "demoted"
+    let score: Int?
+    let evaluatedSamples: Int
+    let executionSuccessRate: Int?
+    let observedPassRate: Int?
+    let demoted: Bool
+    let basis: [String]
+    let updatedAt: String
+
+    var badgeLabel: String {
+        switch grade {
+        case "high":
+            return score.map { "高優先 · 高効果 (\($0)点)" } ?? "高優先 · 高効果"
+        case "medium":
+            return score.map { "標準優先 · 中効果 (\($0)点)" } ?? "標準優先 · 中効果"
+        case "low":
+            return score.map { "自動降格 · 低効果 (\($0)点)" } ?? "自動降格 · 低効果"
+        default:
+            return "低優先 · 未評価"
+        }
+    }
+}
+
 struct ImprovementProposal: Codable, Hashable, Sendable, Identifiable {
     let id: String
     let projectName: String
@@ -876,6 +901,7 @@ struct ImprovementProposal: Codable, Hashable, Sendable, Identifiable {
     let status: String
     let linkedTaskId: String?
     let executionSummary: String?
+    let effectiveness: ProposalEffectivenessEvaluation?
     let model: String?
     let createdAt: String
     let updatedAt: String

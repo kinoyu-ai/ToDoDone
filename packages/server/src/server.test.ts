@@ -436,3 +436,159 @@ test('Autonomy DB and REST API manage proposals, option selection, execution, an
     await app.stop();
   }
 });
+
+test('Autonomy effectiveness evaluation auto-ranks high above unevaluated and demotes low proposals', async () => {
+  const app = createAppServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath: ':memory:',
+    runnerToken: 'test-token-eff',
+  });
+  await app.start();
+  try {
+    const address = app.server.address();
+    assert.ok(address && typeof address === 'object');
+    const base = `http://127.0.0.1:${address.port}`;
+    const now = new Date().toISOString();
+
+    // Seed three proposals across distinct projects/categories
+    app.db.upsertProposal({
+      id: 'p-low',
+      projectName: 'FlakyProj',
+      repoId: null,
+      worktreeId: null,
+      orcaSessionId: null,
+      title: '失敗が続くワークフロー案',
+      category: 'workflow',
+      severity: 'major',
+      problem: 'テスト用低効果案',
+      memoryBasis: [],
+      options: [
+        { id: 'o1', label: '案1', summary: 's1', pros: 'p', cons: 'c', specInstruction: 'i1' },
+      ],
+      selectedOptionId: 'o1',
+      selectedBy: 'auto',
+      selectionReason: '自動選択',
+      selectionConfidence: 80,
+      selectionMemoryBasis: [],
+      status: 'failed',
+      linkedTaskId: null,
+      executionSummary: '実行エラー',
+      model: 'test',
+      createdAt: now,
+      updatedAt: '2026-12-03T04:00:00.000Z',
+    });
+
+    app.db.upsertProposal({
+      id: 'p-uneval',
+      projectName: 'FreshProj',
+      repoId: null,
+      worktreeId: null,
+      orcaSessionId: null,
+      title: '未実行の新規改善案',
+      category: 'ux',
+      severity: 'major',
+      problem: '実行結果がまだない案',
+      memoryBasis: [],
+      options: [
+        { id: 'o1', label: '案1', summary: 's1', pros: 'p', cons: 'c', specInstruction: 'i1' },
+      ],
+      selectedOptionId: 'o1',
+      selectedBy: 'auto',
+      selectionReason: '自動選択',
+      selectionConfidence: 80,
+      selectionMemoryBasis: [],
+      status: 'selected',
+      linkedTaskId: null,
+      executionSummary: null,
+      model: 'test',
+      createdAt: now,
+      updatedAt: '2026-12-03T03:00:00.000Z',
+    });
+
+    app.db.upsertProposal({
+      id: 'p-high',
+      projectName: 'ReliableProj',
+      repoId: null,
+      worktreeId: null,
+      orcaSessionId: null,
+      title: '高実績プロジェクトの安定化案',
+      category: 'reliability',
+      severity: 'major',
+      problem: '高効果が見込まれる案',
+      memoryBasis: [],
+      options: [
+        { id: 'o1', label: '案1', summary: 's1', pros: 'p', cons: 'c', specInstruction: 'i1' },
+      ],
+      selectedOptionId: 'o1',
+      selectedBy: 'auto',
+      selectionReason: '自動選択',
+      selectionConfidence: 90,
+      selectionMemoryBasis: [],
+      status: 'selected',
+      linkedTaskId: null,
+      executionSummary: null,
+      model: 'test',
+      createdAt: now,
+      updatedAt: '2026-12-03T01:00:00.000Z',
+    });
+
+    // Accumulate successful execution result for ReliableProj
+    const doneTask = app.db.createTask({
+      title: 'ReliableProj 修正完了',
+      memo: 'ReliableProj fix',
+      targetOrcaRepoName: 'ReliableProj',
+      autoStart: false,
+      autoWatch: false,
+    });
+    const patchedTask = app.db.patchTask(doneTask.id, { status: 'done' })!;
+    app.hub.autonomy.onTaskFinished(patchedTask);
+
+    // Record positive screen observation on p-high via REST API
+    const obsRes = await fetch(`${base}/api/autonomy/proposals/p-high/observe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        outcome: 'positive',
+        source: 'screen_ui',
+        summary: '画面上で動作改善を確認',
+      }),
+    });
+    assert.equal(obsRes.status, 200);
+    const obsData = (await obsRes.json()) as {
+      ok: boolean;
+      autonomy: {
+        proposals: Array<{
+          id: string;
+          effectiveness?: {
+            grade: string;
+            priorityTier: string;
+            score: number | null;
+            demoted: boolean;
+            basis: string[];
+          } | null;
+        }>;
+      };
+    };
+    assert.equal(obsData.ok, true);
+
+    // Must be automatically sorted: High -> Unevaluated -> Demoted (Low)
+    assert.deepEqual(
+      obsData.autonomy.proposals.map((p) => p.id),
+      ['p-high', 'p-uneval', 'p-low'],
+    );
+    assert.equal(obsData.autonomy.proposals[0].effectiveness?.grade, 'high');
+    assert.equal(obsData.autonomy.proposals[0].effectiveness?.priorityTier, 'high');
+    assert.ok((obsData.autonomy.proposals[0].effectiveness?.basis.length ?? 0) >= 2);
+
+    assert.equal(obsData.autonomy.proposals[1].effectiveness?.grade, 'unevaluated');
+    assert.equal(obsData.autonomy.proposals[1].effectiveness?.priorityTier, 'low');
+    assert.equal(obsData.autonomy.proposals[1].effectiveness?.score, null);
+
+    assert.equal(obsData.autonomy.proposals[2].effectiveness?.grade, 'low');
+    assert.equal(obsData.autonomy.proposals[2].effectiveness?.priorityTier, 'demoted');
+    assert.equal(obsData.autonomy.proposals[2].effectiveness?.demoted, true);
+  } finally {
+    await app.stop();
+  }
+});

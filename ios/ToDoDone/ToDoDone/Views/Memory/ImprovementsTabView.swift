@@ -65,7 +65,7 @@ struct ImprovementsTabView: View {
                     }
                 } header: {
                     HStack {
-                        Text("自動改善案と自動選択結果 (\(visibleProposals.count))")
+                        Text("改善案・優先度順 (\(visibleProposals.count))")
                         Spacer()
                         if dismissedCount > 0 {
                             Button(showDismissed ? "見送り済を隠す" : "見送り済 (\(dismissedCount))") {
@@ -204,6 +204,15 @@ struct ImprovementsTabView: View {
 
     private func proposalCard(_ proposal: ImprovementProposal) -> some View {
         let isBusy = busyProposalId == proposal.id
+        let eff = proposal.effectiveness
+        let effTone: StatusTone = {
+            switch eff?.grade {
+            case "high": return .done
+            case "medium": return .live
+            case "low": return .danger
+            default: return .neutral
+            }
+        }()
         let statusTone: StatusTone = {
             switch proposal.status {
             case "applied", "selected": return .done
@@ -217,10 +226,10 @@ struct ImprovementsTabView: View {
             // Badges
             HStack(spacing: 6) {
                 ProjectTag(name: proposal.projectName)
+                StatusPill(text: eff?.badgeLabel ?? "低優先 · 未評価", tone: effTone)
                 if let sev = proposal.severityLabel {
                     StatusPill(text: sev, tone: .danger)
                 }
-                StatusPill(text: proposal.categoryLabel, tone: .neutral)
                 StatusPill(text: proposal.statusLabel, tone: statusTone)
                 Spacer()
                 if let conf = proposal.selectionConfidence {
@@ -245,6 +254,36 @@ struct ImprovementsTabView: View {
                     .font(.caption)
                     .foregroundStyle(AppTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Effectiveness evaluation evidence basis
+            if let eff, !eff.basis.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("効果評価の根拠")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        if let rate = eff.executionSuccessRate {
+                            Text("実行成功率 \(rate)%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        if let obs = eff.observedPassRate {
+                            Text("画面観測 \(obs)%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(eff.basis, id: \.self) { line in
+                        Text("・\(line)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             // Mem0 Basis
@@ -374,6 +413,7 @@ struct ImprovementsTabView: View {
             }
         }
         .padding(.vertical, 6)
+        .opacity(eff?.demoted == true ? 0.72 : 1.0)
     }
 
     private func autoDecisionRow(_ dec: AutoDecisionRecord) -> some View {

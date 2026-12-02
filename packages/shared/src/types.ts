@@ -574,6 +574,35 @@ export type ImprovementProposalStatus =
 
 export type ImprovementProposalSeverity = 'critical' | 'major' | 'minor';
 
+export type ProposalEffectivenessGrade = 'high' | 'medium' | 'low' | 'unevaluated';
+
+export type ProposalPriorityTier = 'high' | 'medium' | 'low' | 'demoted';
+
+export interface ProposalEffectivenessEvaluation {
+  grade: ProposalEffectivenessGrade;
+  priorityTier: ProposalPriorityTier;
+  score: number | null;
+  evaluatedSamples: number;
+  executionSuccessRate: number | null;
+  observedPassRate: number | null;
+  demoted: boolean;
+  basis: string[];
+  updatedAt: string;
+}
+
+export type ProposalObservationOutcome = 'positive' | 'neutral' | 'negative';
+
+export interface ProposalObservationRecord {
+  id: string;
+  proposalId: string;
+  projectName: string;
+  category: ImprovementProposalCategory;
+  source: 'screen_ui' | 'runtime_probe' | 'auto_test';
+  outcome: ProposalObservationOutcome;
+  summary: string;
+  createdAt: string;
+}
+
 export interface ImprovementProposal {
   id: string;
   projectName: string;
@@ -595,6 +624,7 @@ export interface ImprovementProposal {
   status: ImprovementProposalStatus;
   linkedTaskId: string | null;
   executionSummary: string | null;
+  effectiveness?: ProposalEffectivenessEvaluation | null;
   model: string | null;
   createdAt: string;
   updatedAt: string;
