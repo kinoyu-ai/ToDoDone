@@ -1,0 +1,146 @@
+import XCTest
+@testable import ToDoDone
+
+final class ToDoDoneTests: XCTestCase {
+    func testServerConfigurationWebSocketDerivation() {
+        let lan = ServerConfiguration(preset: .lan, customURLString: "", autoFallback: true)
+        XCTAssertEqual(lan.activeURLString, "http://192.168.1.109:3770")
+        XCTAssertEqual(lan.activeWebSocketURL?.absoluteString, "ws://192.168.1.109:3770/ws/ui")
+        XCTAssertEqual(lan.fallbackURLString, "http://100.111.213.86:3770")
+
+        let customHttps = ServerConfiguration(preset: .custom, customURLString: "https://todoo.example.com/", autoFallback: false)
+        XCTAssertEqual(customHttps.activeURLString, "https://todoo.example.com")
+        XCTAssertEqual(customHttps.activeWebSocketURL?.absoluteString, "wss://todoo.example.com/ws/ui")
+        XCTAssertNil(customHttps.fallbackURLString)
+    }
+
+    func testDecodeMem0MemoryWithMixedMetadata() throws {
+        let json = """
+        {
+          "id": "mem-1",
+          "memory": "User prefers a simple one-handed iPhone UI",
+          "score": 0.78,
+          "userId": "default",
+          "agentId": null,
+          "metadata": {
+            "source": "manual",
+            "project": "ToDoDone",
+            "priority": 1,
+            "verified": true
+          },
+          "createdAt": "2026-12-01T13:58:03.932255+00:00",
+          "updatedAt": "2026-12-01T13:58:03.932255+00:00"
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(Mem0MemoryItem.self, from: json)
+        XCTAssertEqual(decoded.id, "mem-1")
+        XCTAssertEqual(decoded.projectName, "ToDoDone")
+        XCTAssertEqual(decoded.sourceLabel, "手動追加")
+        XCTAssertEqual(decoded.score ?? 0, 0.78, accuracy: 0.001)
+    }
+
+    func testDecodeWebSocketSnapshotAndBoardPrioritization() throws {
+        let json = """
+        {
+          "type": "snapshot",
+          "tasks": [
+            {
+              "id": "t-done",
+              "title": "完了タスク",
+              "memo": "完了済み",
+              "status": "done",
+              "agent": "antigravity",
+              "maxIterations": 3,
+              "currentIteration": 1,
+              "autoStart": false,
+              "specOnly": false,
+              "autoWatch": true,
+              "createdAt": "2026-12-01T10:00:00.000Z",
+              "updatedAt": "2026-12-01T10:00:00.000Z"
+            },
+            {
+              "id": "t-ask",
+              "title": "質問中タスク",
+              "memo": "確認が必要",
+              "status": "blocked",
+              "agent": "antigravity",
+              "maxIterations": 3,
+              "currentIteration": 1,
+              "autoStart": false,
+              "specOnly": false,
+              "autoWatch": true,
+              "createdAt": "2026-12-01T09:00:00.000Z",
+              "updatedAt": "2026-12-01T09:00:00.000Z"
+            },
+            {
+              "id": "t-live",
+              "title": "制作中タスク",
+              "memo": "実行中",
+              "status": "building",
+              "agent": "antigravity",
+              "maxIterations": 3,
+              "currentIteration": 1,
+              "autoStart": false,
+              "specOnly": false,
+              "autoWatch": true,
+              "createdAt": "2026-12-01T09:30:00.000Z",
+              "updatedAt": "2026-12-01T09:30:00.000Z"
+            }
+          ],
+          "runner": {
+            "connected": true,
+            "runnerId": "runner-TUF01",
+            "hostname": "TUF01",
+            "platform": "win32",
+            "orcaReady": true,
+            "ghReady": true,
+            "installedAgents": [],
+            "activeTaskId": null,
+            "lastHeartbeatAt": "2026-12-01T12:00:00.000Z"
+          },
+          "settings": {
+            "llmBaseUrl": "http://127.0.0.1:8083/v1",
+            "llmApiKey": "",
+            "llmModel": "inkling-2-mini",
+            "llmExecutionNode": "server",
+            "llmTemperature": 0.3,
+            "projectsRootDir": "D:\\\\AI\\\\Projects",
+            "githubAutoCreate": true,
+            "githubVisibility": "private",
+            "defaultAgent": "antigravity",
+            "defaultMaxIterations": 3,
+            "agentTimeoutMinutes": 25,
+            "testTimeoutSeconds": 120,
+            "autoStartLmStudio": true,
+            "autoDetectEnabled": true,
+            "autoDetectDelaySeconds": 4,
+            "mem0Enabled": true,
+            "mem0BaseUrl": "http://127.0.0.1:3771",
+            "mem0ApiKey": "",
+            "mem0UserId": "default",
+            "mem0MaxResults": 6
+          },
+          "orcaOverview": {
+            "projects": [],
+            "inboxQuestions": [],
+            "totalProjects": 0,
+            "activeAgents": 0,
+            "attentionCount": 0,
+            "updatedAt": "2026-12-01T12:00:00.000Z"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let msg = try JSONDecoder().decode(UiWsMessage.self, from: json)
+        guard case .snapshot(let tasks, let runner, let settings, let overview) = msg else {
+            return XCTFail("Expected snapshot message")
+        }
+        XCTAssertTrue(runner.connected)
+        let output = BoardAssembler.build(tasks: tasks, overview: overview, settings: settings)
+        XCTAssertEqual(output.allRows.map { $0.task?.id }, ["t-ask", "t-live", "t-done"])
+        XCTAssertEqual(output.questionRows.count, 1)
+        XCTAssertEqual(output.activeRows.count, 1)
+        XCTAssertEqual(output.otherRows.count, 1)
+    }
+}

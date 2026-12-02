@@ -15,3 +15,7 @@ packages/web/.impeccable/mocks/
 packages/web/.impeccable/questions/
 packages/web/.impeccable/reference/
 packages/web/.impeccable/review/
+xcuserdata/
+DerivedData/
+*.xcscmblueprint
+*.xccheckout
