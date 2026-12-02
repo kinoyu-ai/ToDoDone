@@ -63,10 +63,94 @@ function normalizeTextKey(s: string): string {
     .trim();
 }
 
+const MAJOR_ISSUE_SIGNAL_RE =
+  /(?:バグ|不具合|エラー|失敗|クラッシュ|不整合|動かない|起動しない|崩れ|破損|例外|タイムアウト|応答しない|failed|crash|error|bug|mismatch|broken|exception)/i;
+
+interface ActiveMajorIssueSignal {
+  projectName: string;
+  summary: string;
+}
+
+function detectActiveMajorIssueSignals(
+  overview: OrcaOverview,
+  tasks: Task[],
+  targetProjectName?: string | null,
+): ActiveMajorIssueSignal[] {
+  const signals: ActiveMajorIssueSignal[] = [];
+  const targetLower = targetProjectName?.trim().toLowerCase() || null;
+
+  for (const proj of overview.projects) {
+    if (proj.name === '~') continue;
+    if (targetLower && proj.name.toLowerCase() !== targetLower) continue;
+
+    for (const wt of proj.worktrees) {
+      for (const ag of wt.agents) {
+        if (ag.autoTest?.status === 'bug_found') {
+          const bugsText =
+            ag.autoTest.bugs?.map((b) => `${b.title}: ${b.detail}`).join(' / ') ||
+            ag.autoTest.summary;
+          signals.push({
+            projectName: proj.name,
+            summary: `自動テストでバグ検出 (${bugsText.slice(0, 180)})`,
+          });
+        } else if (ag.autoTest?.status === 'error') {
+          signals.push({
+            projectName: proj.name,
+            summary: `自動テストがエラー終了 (${(ag.autoTest.summary || '').slice(0, 180)})`,
+          });
+        }
+
+        if (ag.state === 'blocked' || ag.state === 'error') {
+          signals.push({
+            projectName: proj.name,
+            summary: `エージェント状態が ${ag.state} (${(ag.attentionReason || ag.lastAssistantMessage || ag.title).slice(0, 140)})`,
+          });
+        } else if (
+          ag.needsAttention &&
+          ag.humanAction?.kind !== 'device_action' &&
+          MAJOR_ISSUE_SIGNAL_RE.test(
+            [ag.attentionReason, ag.humanAction?.headline, ag.humanAction?.summary]
+              .filter(Boolean)
+              .join(' '),
+          )
+        ) {
+          signals.push({
+            projectName: proj.name,
+            summary: `確認待ちの不具合・不整合 (${(ag.humanAction?.headline || ag.attentionReason || ag.title).slice(0, 140)})`,
+          });
+        }
+      }
+    }
+  }
+
+  for (const task of tasks) {
+    const taskProj = task.targetOrcaRepoName || task.projectSlug || task.title;
+    if (targetLower && taskProj.toLowerCase() !== targetLower) continue;
+    const isTransientRestartNotice =
+      typeof task.lastError === 'string' &&
+      /(?:サーバー再起動|中断されました|キャンセル|cancelled)/i.test(task.lastError);
+    if (isTransientRestartNotice) continue;
+    if (task.status === 'failed' || task.status === 'blocked') {
+      signals.push({
+        projectName: taskProj,
+        summary: `タスク「${task.title}」が ${task.status}${task.lastError ? `: ${task.lastError.slice(0, 140)}` : ''}`,
+      });
+    } else if (task.status === 'needs_review' && task.lastError) {
+      signals.push({
+        projectName: taskProj,
+        summary: `タスク「${task.title}」に未解消エラー: ${task.lastError.slice(0, 140)}`,
+      });
+    }
+  }
+
+  return signals;
+}
+
 export class AutonomyEngine {
   private distillation: DistillationStatus = { ...INITIAL_DISTILLATION_STATUS };
   private generatingProposals = false;
   private lastProposalRunAt: string | null = null;
+  private lastProposalNote: string | null = null;
   private lastProposalError: string | null = null;
   private distilledMap: Record<string, string> = {};
   private activeDistillPromise: Promise<DistillationStatus> | null = null;
@@ -114,9 +198,11 @@ export class AutonomyEngine {
       if (rawMeta) {
         const parsed = JSON.parse(rawMeta) as {
           lastProposalRunAt?: string | null;
+          lastProposalNote?: string | null;
           lastProposalError?: string | null;
         };
         this.lastProposalRunAt = parsed.lastProposalRunAt ?? null;
+        this.lastProposalNote = parsed.lastProposalNote ?? null;
         this.lastProposalError = parsed.lastProposalError ?? null;
       }
     } catch {
@@ -146,6 +232,7 @@ export class AutonomyEngine {
         PROPOSAL_META_KV,
         JSON.stringify({
           lastProposalRunAt: this.lastProposalRunAt,
+          lastProposalNote: this.lastProposalNote,
           lastProposalError: this.lastProposalError,
         }),
       );
@@ -159,6 +246,7 @@ export class AutonomyEngine {
       distillation: { ...this.distillation, recentFacts: [...this.distillation.recentFacts] },
       generatingProposals: this.generatingProposals,
       lastProposalRunAt: this.lastProposalRunAt,
+      lastProposalNote: this.lastProposalNote,
       lastProposalError: this.lastProposalError,
       proposals: this.host.db.listProposals(60),
       autoDecisions: this.host.db.listAutoDecisions(50),
@@ -217,9 +305,8 @@ export class AutonomyEngine {
       const activeProposals = this.host.db
         .listProposals(40)
         .filter((p) => p.status === 'proposed' || p.status === 'selected');
-      const shouldRun =
-        (activeProposals.length === 0 && now - lastPropMs >= 10 * 60_000) ||
-        (activeProposals.length < 6 && now - lastPropMs >= intervalMs);
+      // Respect the configured interval even when 0 proposals exist (0 proposals is the normal state when no major bugs/inconsistencies exist)
+      const shouldRun = activeProposals.length < 6 && now - lastPropMs >= intervalMs;
       if (shouldRun) {
         try {
           await this.runProposalGeneration({ count: 3 });
@@ -249,15 +336,15 @@ export class AutonomyEngine {
   private async callGenerateProposalsLlm(
     settings: AppSettings,
     input: ImprovementProposalGenerationInput,
-  ): Promise<{ proposals: NormalizedProposalDraft[]; model: string }> {
+  ): Promise<{ proposals: NormalizedProposalDraft[]; noIssueReason?: string | null; model: string }> {
     if (settings.llmExecutionNode === 'server') {
       return await generateProposalsViaServer(settings, input);
     }
-    return await this.host.callRunnerRpc<{ proposals: NormalizedProposalDraft[]; model: string }>(
-      'llm_generate_proposals',
-      { settings, ...input },
-      190_000,
-    );
+    return await this.host.callRunnerRpc<{
+      proposals: NormalizedProposalDraft[];
+      noIssueReason?: string | null;
+      model: string;
+    }>('llm_generate_proposals', { settings, ...input }, 190_000);
   }
 
   private async callSelectOptionLlm(
@@ -450,7 +537,7 @@ export class AutonomyEngine {
       const shouldAutoPropose =
         opts.autoProposeAfter !== false &&
         settings.autoProposeEnabled &&
-        (this.distillation.memoriesAdded > 0 || this.host.db.listProposals(5).length === 0);
+        this.distillation.memoriesAdded > 0;
 
       if (shouldAutoPropose && !this.closed) {
         void this.runProposalGeneration({ count: 3 }).catch((err) => {
@@ -510,17 +597,88 @@ export class AutonomyEngine {
         .filter((p) => p.status !== 'dismissed')
         .map((p) => p.title);
 
-      const { proposals: drafts, model } = await this.callGenerateProposalsLlm(settings, {
-        memories,
+      const onlyMajorIssues = settings.proposeOnlyMajorIssues !== false;
+      const tasks = this.host.db.listTasks();
+      const activeSignals = detectActiveMajorIssueSignals(
         overview,
-        existingTitles,
-        targetProjectName: opts.projectName ?? null,
-        maxProposals: opts.count ?? 3,
-      });
+        tasks,
+        opts.projectName ?? null,
+      );
+
+      // Deterministic pre-gate: when major-issues-only mode is enabled and zero active
+      // bugs/errors/inconsistencies exist across live Orca projects & tasks, skip immediately
+      // without calling the LLM to invent speculative proposals from historical chats.
+      if (onlyMajorIssues && activeSignals.length === 0) {
+        const checkedProjectCount = overview.projects.filter(
+          (p) =>
+            p.name !== '~' &&
+            (!opts.projectName || p.name.toLowerCase() === opts.projectName.toLowerCase()),
+        ).length;
+        this.lastProposalRunAt = new Date().toISOString();
+        this.lastProposalNote =
+          checkedProjectCount > 0
+            ? `稼働中のプロジェクト（${checkedProjectCount}件）とタスクを確認しましたが、対応が必要な大きなバグや不整合は検出されなかったため、改善案の作成を見送りました。`
+            : '対応が必要な大きなバグや不整合は確認されなかったため、改善案の作成を見送りました。';
+        this.lastProposalError = null;
+        this.generatingProposals = false;
+        this.saveProposalMeta();
+        this.emitUpdate();
+        return [];
+      }
+
+      const affectedProjectNames = new Set(
+        activeSignals.map((s) => s.projectName.toLowerCase()),
+      );
+      const effectiveOverview: OrcaOverview = onlyMajorIssues
+        ? {
+            ...overview,
+            projects: overview.projects.filter(
+              (p) => p.name !== '~' && affectedProjectNames.has(p.name.toLowerCase()),
+            ),
+          }
+        : overview;
+
+      const focusedMemories: Mem0MemoryItem[] = onlyMajorIssues
+        ? [
+            ...activeSignals.slice(0, 8).map((sig, idx) => ({
+              id: `active-signal-${idx}`,
+              memory: `【現在の検出異常】${sig.summary}`,
+              metadata: {
+                category: 'pain_point',
+                project: sig.projectName,
+              },
+            })),
+            ...memories
+              .filter(
+                (m) =>
+                  typeof m.metadata?.project === 'string' &&
+                  affectedProjectNames.has(m.metadata.project.toLowerCase()),
+              )
+              .slice(0, 6),
+            ...memories
+              .filter((m) => m.metadata?.category === 'decision_pattern')
+              .slice(0, 4),
+          ]
+        : memories;
+
+      const { proposals: drafts, noIssueReason, model } = await this.callGenerateProposalsLlm(
+        settings,
+        {
+          memories: focusedMemories,
+          overview: effectiveOverview,
+          existingTitles,
+          targetProjectName: opts.projectName ?? null,
+          maxProposals: opts.count ?? 3,
+          onlyMajorIssues,
+        },
+      );
 
       const created: ImprovementProposal[] = [];
 
       for (const draft of drafts) {
+        if (onlyMajorIssues && draft.severity !== 'critical' && draft.severity !== 'major') {
+          continue;
+        }
         const matchedProj = overview.projects.find(
           (p) => p.name.toLowerCase() === draft.projectName.toLowerCase(),
         );
@@ -556,7 +714,9 @@ export class AutonomyEngine {
               mode: 'proposal',
               projectName: draft.projectName,
               headline: draft.title,
-              contextSummary: draft.problem,
+              contextSummary: draft.issueEvidence
+                ? `${draft.problem}\n根拠: ${draft.issueEvidence}`
+                : draft.problem,
               options: draft.options.map((o) => ({
                 id: o.id,
                 label: o.label,
@@ -592,6 +752,8 @@ export class AutonomyEngine {
           orcaSessionId: latestAgent?.orcaSessionId ?? null,
           title: draft.title,
           category: draft.category,
+          severity: draft.severity,
+          issueEvidence: draft.issueEvidence,
           problem: draft.problem,
           memoryBasis: draft.memoryBasis,
           options: draft.options,
@@ -614,14 +776,24 @@ export class AutonomyEngine {
       }
 
       this.lastProposalRunAt = new Date().toISOString();
+      this.lastProposalNote =
+        created.length === 0
+          ? noIssueReason ||
+            (onlyMajorIssues
+              ? '現在、対応が必要な大きなバグや不整合は確認されなかったため、改善案の作成を見送りました。'
+              : '新しく追加すべき改善案はありませんでした。')
+          : null;
       this.generatingProposals = false;
       this.saveProposalMeta();
       this.emitUpdate();
 
-      // Optional: if user explicitly enabled full auto-dispatch, queue top newly created proposal
-      if (settings.autoExecuteProposalsEnabled && created.length > 0 && this.host.isRunnerConnected()) {
+      // Optional: if user explicitly enabled full auto-dispatch, only auto-execute major/critical issues when strict mode is on
+      const autoExecCandidate = created.find(
+        (p) => !onlyMajorIssues || p.severity === 'critical' || p.severity === 'major',
+      );
+      if (settings.autoExecuteProposalsEnabled && autoExecCandidate && this.host.isRunnerConnected()) {
         try {
-          this.executeProposal(created[0].id);
+          this.executeProposal(autoExecCandidate.id);
         } catch (err) {
           console.warn(
             `[autonomy] Auto-execute proposal skipped: ${err instanceof Error ? err.message : String(err)}`,

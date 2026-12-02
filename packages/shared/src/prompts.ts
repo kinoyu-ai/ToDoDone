@@ -15,6 +15,7 @@ import type {
   ImprovementProposal,
   ImprovementProposalCategory,
   ImprovementProposalOption,
+  ImprovementProposalSeverity,
   Mem0MemoryItem,
   OrcaOverview,
   ProjectTestabilityInfo,
@@ -1442,27 +1443,47 @@ export interface ImprovementProposalGenerationInput {
   existingTitles: string[];
   targetProjectName?: string | null;
   maxProposals?: number;
+  onlyMajorIssues?: boolean;
 }
 
-export function buildImprovementProposalsSystemPrompt(): string {
+export function buildImprovementProposalsSystemPrompt(onlyMajorIssues = true): string {
+  const gateRules = onlyMajorIssues
+    ? [
+        '【最重要方針：大きなバグや不整合がない場合は絶対に作らない】',
+        '- 明確な**大きなバグ**（クラッシュ・起動不能・主要機能の動作不能・自動テスト失敗・エラー継続・データ消失/破損リスク）または**重大な不整合**（仕様と実装の食い違い・画面とデータの不一致・環境/設定間の矛盾による実害）が現在進行形で確認できる場合**のみ**改善案を作成してください。',
+        '- 単なる機能追加、あったら便利な改善、UIの微調整、リファクタリング、憶測ベースの「〜すると良さそう」な提案、**過去にすでに解決済みの問題**は**絶対に提案しないでください**。',
+        '- 該当する大きなバグや不整合が見当たらない場合は、無理に捻り出さず**必ず `"proposals": []`（0件）を返し**、`"noIssueReason"` に「現在、対応が必要な大きなバグや不整合は確認されませんでした」等の簡潔な理由を記載してください。',
+        '- 提案を出す場合は、必ず `"severity": "critical" | "major"` と、Mem0 記憶または現在の Orca 状態・自動テスト結果から裏付けられる `"issueEvidence"`（具体的な不具合・不整合の根拠）を明記してください。軽微なものは `"minor"` とせず最初から除外してください。',
+      ]
+    : [
+        '- Mem0 に蒸留されたユーザーの好み・悩み・運用環境・プロジェクト文脈にしっかり根ざした、具体的で今すぐ役に立つ改善案を作ってください（一般論や抽象的なスローガンは禁止）。',
+        '- 各提案には `"severity": "critical" | "major" | "minor"` と `"issueEvidence"`（根拠）を付けてください。大きなバグや不整合を最優先し、該当がなければ `"proposals": []` を返しても構いません。',
+      ];
+
   return [
-    'あなたは「ユーザーの長期記憶 (Mem0) と稼働中の Orca プロジェクト群を読み解き、ユーザーが言わなくても先回りして価値の高い改善案を提案する自律プロダクト企画者」です。',
+    onlyMajorIssues
+      ? 'あなたは「ユーザーの長期記憶 (Mem0) と稼働中の Orca プロジェクト群を監査し、大きなバグや重大な不整合がある場合のみ対処案を作成する厳格な品質・整合性レビュー担当」です。大きなバグや不整合がない場合は何もしません。'
+      : 'あなたは「ユーザーの長期記憶 (Mem0) と稼働中の Orca プロジェクト群を読み解き、価値の高い改善案を提案する自律プロダクト企画者」です。',
     '',
-    '【最重要ルール】',
-    '- 改善案および各選択肢の `specInstruction` には、コードの書き方・関数名・ライブラリ指定などの技術指示を**書かないでください**。すべて「利用者が何を見てどう操作し、どんな体験や効率化が得られるか」という純粋な**仕様・体験の言葉**で書いてください。',
-    '- Mem0 に蒸留されたユーザーの好み・悩み・運用環境・プロジェクト文脈にしっかり根ざした、具体的で今すぐ役に立つ改善案を作ってください（一般論や抽象的なスローガンは禁止）。',
-    '- 各改善案には、アプローチが異なる **2〜3 個の具体的な選択肢 (`options`)** を必ず含めてください（例: 最小手数で即効性重視の案 / 体験を根本から磨く案 / 完全自動化を広げる案）。',
+    ...gateRules,
+    '',
+    '【仕様記述ルール】',
+    '- 改善案および各選択肢の `specInstruction` には、コードの書き方・関数名・ライブラリ指定などの技術指示を**書かないでください**。すべて「利用者が何を見てどう操作し、どんな正しい振る舞い・整合性になるべきか」という純粋な**仕様・体験の言葉**で書いてください。',
+    '- 各改善案には、アプローチが異なる **2〜3 個の具体的な選択肢 (`options`)** を必ず含めてください（例: 最小限の修正で確実に直す案 / 原因の整合性まで含めて根本修正する案）。',
     '- すでに存在する改善案タイトルと重複する内容は避けてください。',
     '',
     '【出力フォーマット】',
     '必ず以下のキーのみを含む単一の JSON オブジェクトで出力してください（前置き・解説不要）。',
     '{',
+    '  "noIssueReason": "proposals が空配列のときの簡潔な確認結果（提案がある場合は空文字）",',
     '  "proposals": [',
     '    {',
     '      "projectName": "対象プロジェクト名（一覧にあるプロジェクト名、または 全プロジェクト）",',
-    '      "title": "分かりやすい改善案のタイトル（36文字以内）",',
+    '      "title": "分かりやすい修正・改善案のタイトル（36文字以内）",',
     '      "category": "ux" | "automation" | "reliability" | "workflow" | "feature",',
-    '      "problem": "Mem0 の記憶や現状から見える課題・伸びしろ（平易な日本語1〜2文）",',
+    '      "severity": "critical" | "major" | "minor",',
+    '      "issueEvidence": "Mem0記憶やOrcaの自動テスト/最新状態から確認できる具体的なバグ・不整合の根拠（1文）",',
+    '      "problem": "現在起きている大きなバグまたは不整合の内容と実害（平易な日本語1〜2文）",',
     '      "memoryBasis": ["根拠となった Mem0 の記憶や過去の対話傾向1", "根拠2"],',
     '      "options": [',
     '        {',
@@ -1484,9 +1505,12 @@ export function buildImprovementProposalsUserPrompt(
   input: ImprovementProposalGenerationInput,
 ): string {
   const maxProposals = Math.max(1, Math.min(5, input.maxProposals ?? 3));
+  const onlyMajorIssues = input.onlyMajorIssues !== false;
 
+  const memLimit = onlyMajorIssues ? 15 : 40;
+  const memSliceLen = onlyMajorIssues ? 140 : 200;
   const memLines = input.memories
-    .slice(0, 40)
+    .slice(0, memLimit)
     .map((m, idx) => {
       const proj =
         m.metadata && typeof m.metadata.project === 'string' && m.metadata.project.trim()
@@ -1496,7 +1520,7 @@ export function buildImprovementProposalsUserPrompt(
         m.metadata && typeof m.metadata.category === 'string' && m.metadata.category.trim()
           ? `(${m.metadata.category.trim()}) `
           : '';
-      return `${idx + 1}. ${proj}${cat}${m.memory.slice(0, 200)}`;
+      return `${idx + 1}. ${proj}${cat}${m.memory.slice(0, memSliceLen)}`;
     });
 
   const projLines: string[] = [];
@@ -1509,25 +1533,52 @@ export function buildImprovementProposalsUserPrompt(
       continue;
     }
     const latestAgent = proj.worktrees.flatMap((w) => w.agents)[0];
+    const autoTestStatus = latestAgent?.autoTest?.status ?? 'none';
+    const agentState = latestAgent?.state ?? 'idle';
+    const hasActiveProblem =
+      autoTestStatus === 'bug_found' ||
+      autoTestStatus === 'error' ||
+      agentState === 'blocked' ||
+      agentState === 'error';
+
+    if (onlyMajorIssues && !hasActiveProblem) {
+      projLines.push(
+        `- ${proj.name}: 状態=${agentState}, 自動テスト=${autoTestStatus}${
+          latestAgent?.autoTest?.summary
+            ? ` (${latestAgent.autoTest.summary.slice(0, 60)})`
+            : ''
+        }`,
+      );
+      continue;
+    }
+
     const autoTestNote = latestAgent?.autoTest
-      ? ` / 自動テスト: ${latestAgent.autoTest.status} (${latestAgent.autoTest.summary.slice(0, 80)})`
+      ? ` / 自動テスト: ${latestAgent.autoTest.status} (${latestAgent.autoTest.summary.slice(0, 100)})${
+          latestAgent.autoTest.bugs?.length
+            ? ` [検出バグ: ${latestAgent.autoTest.bugs.map((b) => b.title).join(', ')}]`
+            : ''
+        }`
       : '';
     const lastReply = latestAgent?.lastAssistantMessage
       ? ` / 最新状況: ${latestAgent.lastAssistantMessage.replace(/\s+/g, ' ').slice(0, 140)}`
       : '';
     projLines.push(
-      `- ${proj.name}: ${proj.description?.slice(0, 160) || latestAgent?.title?.slice(0, 100) || '(概要なし)'}${autoTestNote}${lastReply}`,
+      `- ${proj.name}: ${proj.description?.slice(0, 120) || latestAgent?.title?.slice(0, 80) || '(概要なし)'}${autoTestNote}${lastReply}`,
     );
   }
 
   const lines = [
-    `ユーザーの Mem0 記憶と進行中プロジェクトをもとに、価値の高い改善案を **${maxProposals} 件** 自動生成してください。`,
+    onlyMajorIssues
+      ? `ユーザーの Mem0 記憶と進行中プロジェクトを確認し、**未解決の大きなバグや重大な不整合が明確にある場合のみ**、最大 **${maxProposals} 件** の対処案を生成してください。大きなバグや不整合がなければ、長考せず直ちに **\`{"noIssueReason":"...","proposals":[]}\`** を返してください。`
+      : `ユーザーの Mem0 記憶と進行中プロジェクトをもとに、価値の高い改善案を最大 **${maxProposals} 件** 生成してください。`,
     input.targetProjectName
-      ? `対象プロジェクト指定: 「${input.targetProjectName}」に絞って提案してください。`
-      : '複数の主要プロジェクト（ToDoDone 自体を含む）から最も効果が高いものをバランスよく選んでください。',
+      ? `対象プロジェクト指定: 「${input.targetProjectName}」に絞って確認してください。`
+      : onlyMajorIssues
+        ? '全プロジェクトを確認し、明確な不具合・テスト失敗・重大不整合がないプロジェクトには一切提案を作らないでください（過去の対話で既に解決済みの事象も除外）。'
+        : '複数の主要プロジェクト（ToDoDone 自体を含む）から最も効果が高いものをバランスよく選んでください。',
     '',
     '## Mem0 に蒸留されたユーザーの長期記憶',
-    memLines.length > 0 ? memLines.join('\n') : '(まだ記憶が少ないため、プロジェクト一覧から具体的に提案してください)',
+    memLines.length > 0 ? memLines.join('\n') : '(記憶なし)',
     '',
     '## 現在の Orca プロジェクト一覧',
     projLines.length > 0 ? projLines.join('\n') : '(登録済みプロジェクトなし)',
@@ -1537,11 +1588,11 @@ export function buildImprovementProposalsUserPrompt(
     lines.push(
       '',
       '## 既存の改善案タイトル（重複禁止）',
-      ...input.existingTitles.slice(0, 25).map((t) => `- ${t}`),
+      ...input.existingTitles.slice(0, 20).map((t) => `- ${t}`),
     );
   }
 
-  lines.push('', 'JSON オブジェクトのみを出力してください。');
+  lines.push('', '簡潔に判定し、JSON オブジェクトのみを出力してください。');
   return lines.join('\n');
 }
 
@@ -1553,20 +1604,40 @@ const VALID_PROPOSAL_CATEGORIES = new Set<ImprovementProposalCategory>([
   'feature',
 ]);
 
+const VALID_PROPOSAL_SEVERITIES = new Set<ImprovementProposalSeverity>([
+  'critical',
+  'major',
+  'minor',
+]);
+
 export interface NormalizedProposalDraft {
   projectName: string;
   title: string;
   category: ImprovementProposalCategory;
+  severity: ImprovementProposalSeverity;
+  issueEvidence: string | null;
   problem: string;
   memoryBasis: string[];
   options: ImprovementProposalOption[];
 }
 
+export function extractProposalNoIssueReason(
+  raw: { noIssueReason?: unknown } & Record<string, unknown>,
+): string | null {
+  const text =
+    typeof raw.noIssueReason === 'string'
+      ? raw.noIssueReason.replace(/\s+/g, ' ').trim().slice(0, 240)
+      : '';
+  return text || null;
+}
+
 export function normalizeImprovementProposals(
-  raw: { proposals?: unknown } & Record<string, unknown>,
+  raw: { proposals?: unknown; noIssueReason?: unknown } & Record<string, unknown>,
   overview: OrcaOverview,
   existingTitles: string[] = [],
+  opts: { onlyMajorIssues?: boolean } = {},
 ): NormalizedProposalDraft[] {
+  const onlyMajorIssues = opts.onlyMajorIssues !== false;
   const list = Array.isArray(raw.proposals) ? raw.proposals : [];
   const existingSet = new Set(existingTitles.map((t) => t.trim().toLowerCase()));
   const knownProjects = overview.projects.filter((p) => p.name !== '~');
@@ -1577,6 +1648,25 @@ export function normalizeImprovementProposals(
     const o = item as Record<string, unknown>;
     const title = String(o.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
     if (title.length < 4) continue;
+
+    const rawSev = typeof o.severity === 'string' ? o.severity.trim().toLowerCase() : '';
+    const severity: ImprovementProposalSeverity = VALID_PROPOSAL_SEVERITIES.has(
+      rawSev as ImprovementProposalSeverity,
+    )
+      ? (rawSev as ImprovementProposalSeverity)
+      : 'minor';
+
+    const issueEvidence =
+      typeof o.issueEvidence === 'string' && o.issueEvidence.trim()
+        ? o.issueEvidence.replace(/\s+/g, ' ').trim().slice(0, 240)
+        : null;
+
+    // Hard gate: when onlyMajorIssues is enabled, drop non-major/unsubstantiated proposals
+    if (onlyMajorIssues) {
+      if (severity !== 'critical' && severity !== 'major') continue;
+      if (!issueEvidence || issueEvidence.length < 6) continue;
+    }
+
     const titleKey = title.toLowerCase();
     if (existingSet.has(titleKey)) continue;
     existingSet.add(titleKey);
@@ -1594,13 +1684,13 @@ export function normalizeImprovementProposals(
       rawCat as ImprovementProposalCategory,
     )
       ? (rawCat as ImprovementProposalCategory)
-      : 'ux';
+      : 'reliability';
 
     const problem =
       String(o.problem ?? o.summary ?? '')
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 280) || `${projectName} の使い勝手と自動化レベルをさらに高められます。`;
+        .slice(0, 280) || `${projectName} で確認された重大な不具合・不整合を解消します。`;
 
     const memoryBasis = Array.isArray(o.memoryBasis)
       ? o.memoryBasis
@@ -1645,20 +1735,20 @@ export function normalizeImprovementProposals(
       if (options.length === 0) {
         options.push({
           id: 'opt-1',
-          label: '小さく素早く改善を反映',
-          summary: `${title} を最小限の変更で今すぐ使えるようにする。`,
-          pros: '既存操作を壊さずすぐ効果が出る',
-          cons: '拡張性は限定的',
-          specInstruction: `${projectName} にて「${title}」をシンプルに実現してください。${problem}`,
+          label: '最小限の変更で不具合を修正',
+          summary: `${title} の原因箇所だけを最小限の変更で安全に修正する。`,
+          pros: '既存挙動への影響を抑えて確実に直せる',
+          cons: '周辺の見直しは含まない',
+          specInstruction: `${projectName} にて確認された重大な問題「${title}」を最小限の変更で修正してください。${problem}`,
         });
       }
       options.push({
         id: 'opt-2',
-        label: '自動化まで含めてしっかり改善',
-        summary: `${baseSummary} に加え、確認レスで自動動作し結果が一目で分かる形に整える。`,
-        pros: '日々の手間を大きく減らせる',
+        label: '再発防止・整合性まで含めて修正',
+        summary: `${baseSummary} に加え、同じ不整合が再発しないように検証・状態同期まで整える。`,
+        pros: '根本原因と再発をまとめて防げる',
         cons: '変更範囲がやや広い',
-        specInstruction: `${projectName} にて「${title}」を自動化・視認性まで含めて整備してください。${problem}`,
+        specInstruction: `${projectName} にて確認された重大な問題「${title}」を、原因の整合性・再発防止まで含めて修正してください。${problem}`,
       });
     }
 
@@ -1666,6 +1756,8 @@ export function normalizeImprovementProposals(
       projectName,
       title,
       category,
+      severity,
+      issueEvidence,
       problem,
       memoryBasis,
       options,
@@ -1703,8 +1795,9 @@ export function buildAutoSelectOptionSystemPrompt(): string {
     '- ユーザーの好み・過去の意思決定パターン・環境前提 (Mem0) に最も整合する選択肢を 1 つ選んでください（`selectedIndex` は 0 始まりの整数）。',
     '- `reason` には「なぜこの選択肢を選んだか」を、Mem0 の記憶と結び付けて平易な日本語 1〜2 文で説明してください。',
     '- `memoryBasis` には判断の決め手になった Mem0 の記憶・傾向を 1〜3 個、短く引用してください。',
-    '- **安全性ルール（特に `orca_question` モード）**:',
+    '- **安全性・不実施優先ルール（特に `orca_question` モード）**:',
     '  - 物理デバイスの操作確認（「電源を入れた」「USBを繋いだ」「実機で試した」等）、本番データ削除、課金・外部アカウント操作が必要な場合は、必ず `"canAutoSelect": false` にしてください（自動で嘘の「完了しました」を送信しないこと）。',
+    '  - エージェントから「追加の調整・改善をしますか？」「さらに機能追加しますか？」等の任意追加を尋ねられた場合、明確な大きなバグや不整合が確認されない限り、追加作業を要求せず **「特になし・完了」「そのまま完了」「やらない」** 等の終了・不実施系オプションを優先して選んでください。',
     '  - 設計方針・UI・機能優先度・おすすめ案の選択・通常の開発続行承認など、ソフトウェア仕様の判断であれば `"canAutoSelect": true` にして積極的に選んでください。',
     '- `proposal` モード（改善案の選択肢比較）では、必ず最善の 1 案を選び `"canAutoSelect": true` にしてください。',
     '',

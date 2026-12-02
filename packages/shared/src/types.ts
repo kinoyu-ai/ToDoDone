@@ -194,6 +194,7 @@ export interface AppSettings {
   mem0MaxResults: number;
   autoDistillEnabled: boolean;
   autoProposeEnabled: boolean;
+  proposeOnlyMajorIssues: boolean;
   autoSelectOptionsEnabled: boolean;
   autoExecuteProposalsEnabled: boolean;
   autoProposeIntervalMinutes: number;
@@ -222,6 +223,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mem0MaxResults: 6,
   autoDistillEnabled: true,
   autoProposeEnabled: true,
+  proposeOnlyMajorIssues: true,
   autoSelectOptionsEnabled: true,
   autoExecuteProposalsEnabled: false,
   autoProposeIntervalMinutes: 60,
@@ -570,6 +572,8 @@ export type ImprovementProposalStatus =
   | 'dismissed'
   | 'failed';
 
+export type ImprovementProposalSeverity = 'critical' | 'major' | 'minor';
+
 export interface ImprovementProposal {
   id: string;
   projectName: string;
@@ -578,6 +582,8 @@ export interface ImprovementProposal {
   orcaSessionId: string | null;
   title: string;
   category: ImprovementProposalCategory;
+  severity?: ImprovementProposalSeverity;
+  issueEvidence?: string | null;
   problem: string;
   memoryBasis: string[];
   options: ImprovementProposalOption[];
@@ -633,6 +639,7 @@ export interface AutonomyOverview {
   distillation: DistillationStatus;
   generatingProposals: boolean;
   lastProposalRunAt: string | null;
+  lastProposalNote?: string | null;
   lastProposalError: string | null;
   proposals: ImprovementProposal[];
   autoDecisions: AutoDecisionRecord[];
@@ -642,6 +649,7 @@ export const EMPTY_AUTONOMY_OVERVIEW: AutonomyOverview = {
   distillation: { ...INITIAL_DISTILLATION_STATUS },
   generatingProposals: false,
   lastProposalRunAt: null,
+  lastProposalNote: null,
   lastProposalError: null,
   proposals: [],
   autoDecisions: [],

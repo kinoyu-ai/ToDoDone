@@ -164,6 +164,7 @@ final class ToDoDoneTests: XCTestCase {
             },
             "generatingProposals": false,
             "lastProposalRunAt": "2026-12-02T14:05:00.000Z",
+            "lastProposalNote": null,
             "lastProposalError": null,
             "proposals": [
               {
@@ -174,6 +175,8 @@ final class ToDoDoneTests: XCTestCase {
                 "orcaSessionId": null,
                 "title": "改善案を自動表示",
                 "category": "automation",
+                "severity": "major",
+                "issueEvidence": "自動テストで不整合を検出",
                 "problem": "自動で改善案を見たい",
                 "memoryBasis": ["自動化を好む"],
                 "options": [
@@ -210,6 +213,8 @@ final class ToDoDoneTests: XCTestCase {
         }
         XCTAssertEqual(autonomy.distillation.memoriesAdded, 24)
         XCTAssertEqual(autonomy.proposals.count, 1)
+        XCTAssertEqual(autonomy.proposals[0].severityLabel, "重大")
         XCTAssertEqual(autonomy.proposals[0].selectedOption?.label, "自動選択して一覧表示")
+        XCTAssertTrue(AppSettings.default.proposeOnlyMajorIssues)
     }
 }

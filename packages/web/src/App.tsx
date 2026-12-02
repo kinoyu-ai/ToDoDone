@@ -1292,6 +1292,7 @@ export function App() {
             autonomy={autonomy}
             mem0Health={mem0Health}
             runnerConnected={runner.connected}
+            onlyMajorIssues={settings.proposeOnlyMajorIssues !== false}
             onDistill={handleTriggerDistillation}
             onGenerateProposals={handleGenerateProposals}
             onSelectOption={handleSelectProposalOption}

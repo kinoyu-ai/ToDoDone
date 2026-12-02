@@ -1764,21 +1764,33 @@
     var html = [];
     var i, j;
 
+    var onlyMajor = !state.settings || state.settings.proposeOnlyMajorIssues !== false;
     html.push('<div class="auto-panel-card">');
-    html.push('<div class="detail-label">Mem0 対話蒸留 · 自動改善案 ＆ 自動選択</div>');
+    html.push(
+      '<div class="detail-label">Mem0 対話蒸留 · 自動改善案 ＆ 自動選択' +
+        (onlyMajor ? ' <span class="auto-badge">重大バグ・不整合のみ</span>' : '') +
+        '</div>'
+    );
     html.push(
       '<div style="font-size:13px;margin-bottom:10px;">' +
         escapeHtml(
           dist.running
             ? 'Orca / Antigravity の対話を Mem0 に蒸留中... (' + (dist.processedCount || 0) + '件処理 · +' + (dist.memoriesAdded || 0) + '記憶)'
             : aut.generatingProposals
-              ? 'Mem0 の記憶から改善案と自動選択を生成中...'
+              ? (onlyMajor ? 'Mem0 と稼働プロジェクトから大きなバグ・不整合を確認中...' : 'Mem0 の記憶から改善案と自動選択を生成中...')
               : dist.lastRunAt
                 ? '最終蒸留: スキャン ' + (dist.totalScanned || 0) + '件 · 新規記憶 ' + (dist.memoriesAdded || 0) + '件'
-                : 'Orca / Antigravity の過去対話を Mem0 に蒸留し、改善案と最適選択肢を自動生成します。'
+                : 'Orca / Antigravity の過去対話を Mem0 に蒸留し、大きなバグや不整合がある場合のみ対処案を生成します。'
         ) +
         '</div>'
     );
+    if (aut.lastProposalNote && !aut.generatingProposals) {
+      html.push(
+        '<div style="font-size:12.5px;margin-bottom:10px;opacity:0.9;">✓ ' +
+          escapeHtml(aut.lastProposalNote) +
+          '</div>'
+      );
+    }
     if (dist.lastError || aut.lastProposalError) {
       html.push(
         '<div class="error-banner" style="margin-bottom:10px;">' +
@@ -1798,7 +1810,7 @@
       '<button type="button" class="action-btn is-primary" data-action="autonomy-propose"' +
         (aut.generatingProposals || dist.running ? ' disabled="disabled"' : '') +
         '>' +
-        (aut.generatingProposals ? '生成中…' : '改善案を生成') +
+        (aut.generatingProposals ? '確認中…' : (onlyMajor ? 'バグ・不整合を確認' : '改善案を生成')) +
         '</button>'
     );
     html.push('</div>');
@@ -1811,7 +1823,17 @@
 
     html.push('<div class="auto-section-title">自動生成された改善案と自動選択結果 (' + visibleProps.length + ')</div>');
     if (visibleProps.length === 0) {
-      html.push('<div class="empty-box">まだ改善案がありません。上の「対話を蒸留」または「改善案を生成」をタップしてください。</div>');
+      html.push(
+        '<div class="empty-box">' +
+          escapeHtml(
+            aut.lastProposalNote
+              ? aut.lastProposalNote
+              : onlyMajor
+                ? '現在、対応が必要な大きなバグや不整合はありません（問題がなければ改善案は作成しません）。'
+                : 'まだ改善案がありません。上の「対話を蒸留」または「改善案を生成」をタップしてください。'
+          ) +
+          '</div>'
+      );
     } else {
       for (i = 0; i < visibleProps.length; i++) {
         var p = visibleProps[i];
@@ -1836,6 +1858,9 @@
         html.push('<div class="auto-panel-card">');
         html.push('<div>');
         html.push('<span class="auto-badge mono">' + escapeHtml(p.projectName) + '</span>');
+        if (p.severity === 'critical' || p.severity === 'major') {
+          html.push('<span class="auto-badge is-unsafe">' + (p.severity === 'critical' ? '致命的' : '重大') + '</span>');
+        }
         html.push('<span class="' + stCls + '">' + escapeHtml(stLabel) + '</span>');
         if (typeof p.selectionConfidence === 'number') {
           html.push('<span class="auto-badge mono">確信度 ' + p.selectionConfidence + '%</span>');
@@ -1843,6 +1868,9 @@
         html.push('</div>');
         html.push('<div style="font-size:15.5px;font-weight:700;margin-top:6px;">' + escapeHtml(p.title) + '</div>');
         html.push('<div style="font-size:13px;margin-top:4px;opacity:0.85;">' + escapeHtml(p.problem) + '</div>');
+        if (p.issueEvidence) {
+          html.push('<div style="font-size:12px;margin-top:4px;color:#b91c1c;">根拠: ' + escapeHtml(p.issueEvidence) + '</div>');
+        }
 
         var basis = p.memoryBasis || [];
         if (basis.length > 0) {
@@ -2419,6 +2447,13 @@
         '<input type="checkbox" data-set-check="autoProposeEnabled"' +
           (sd.autoProposeEnabled !== false ? ' checked="checked"' : '') +
           ' />Mem0 の記憶から改善案を自動で生成する'
+      );
+      html.push('</label>');
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="proposeOnlyMajorIssues"' +
+          (sd.proposeOnlyMajorIssues !== false ? ' checked="checked"' : '') +
+          ' />大きなバグや不整合がある場合のみ提案する（問題がなければ何もしない）'
       );
       html.push('</label>');
       html.push('<label class="form-check-row">');
@@ -3020,6 +3055,7 @@
         mem0ApiKey: s.mem0ApiKey || '',
         autoDistillEnabled: s.autoDistillEnabled !== false,
         autoProposeEnabled: s.autoProposeEnabled !== false,
+        proposeOnlyMajorIssues: s.proposeOnlyMajorIssues !== false,
         autoSelectOptionsEnabled: s.autoSelectOptionsEnabled !== false,
         autoExecuteProposalsEnabled: Boolean(s.autoExecuteProposalsEnabled)
       };

@@ -24,6 +24,7 @@ interface AutonomyPanelProps {
   autonomy: AutonomyOverview;
   mem0Health: Mem0HealthStatus | null;
   runnerConnected: boolean;
+  onlyMajorIssues?: boolean;
   onDistill: (force?: boolean) => Promise<void>;
   onGenerateProposals: () => Promise<void>;
   onSelectOption: (proposalId: string, optionId: string) => Promise<void>;
@@ -99,6 +100,7 @@ export function AutonomyPanel({
   autonomy,
   mem0Health,
   runnerConnected,
+  onlyMajorIssues = true,
   onDistill,
   onGenerateProposals,
   onSelectOption,
@@ -140,6 +142,11 @@ export function AutonomyPanel({
               <h2 className="text-[15.5px] font-bold text-[var(--ink)]">
                 Mem0 対話蒸留 · 自動改善案 ＆ 自動選択
               </h2>
+              {onlyMajorIssues && (
+                <span className="font-mono-data rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-2)]">
+                  重大バグ・不整合のみ
+                </span>
+              )}
               {mem0Health?.ok && (
                 <button
                   type="button"
@@ -155,11 +162,19 @@ export function AutonomyPanel({
               {dist.running
                 ? `Orca / Antigravity の過去対話を Mem0 へ蒸留中... (${dist.processedCount}/${Math.max(1, dist.totalScanned - dist.skippedAlreadyDistilled)} 件処理 · +${dist.memoriesAdded} 記憶)`
                 : autonomy.generatingProposals
-                  ? 'Mem0 の記憶と稼働プロジェクトから改善案と最適選択肢を自動決定しています...'
+                  ? onlyMajorIssues
+                    ? 'Mem0 の記憶と稼働プロジェクトから大きなバグ・不整合の有無を確認しています...'
+                    : 'Mem0 の記憶と稼働プロジェクトから改善案と最適選択肢を自動決定しています...'
                   : dist.lastRunAt
-                    ? `最終蒸留: ${formatShortDateTime(dist.lastRunAt)}（スキャン ${dist.totalScanned}件 · 新規記憶 ${dist.memoriesAdded}件${autonomy.lastProposalRunAt ? ` · 最終提案 ${formatShortDateTime(autonomy.lastProposalRunAt)}` : ''}）`
-                    : '過去の Orca / Antigravity 対話を Mem0 に蒸留し、改善案と最適選択肢を自動で生成します。'}
+                    ? `最終蒸留: ${formatShortDateTime(dist.lastRunAt)}（スキャン ${dist.totalScanned}件 · 新規記憶 ${dist.memoriesAdded}件${autonomy.lastProposalRunAt ? ` · 最終チェック ${formatShortDateTime(autonomy.lastProposalRunAt)}` : ''}）`
+                    : '過去の Orca / Antigravity 対話を Mem0 に蒸留し、大きなバグや不整合がある場合のみ対処案と最適選択肢を生成します。'}
             </p>
+            {autonomy.lastProposalNote && !autonomy.generatingProposals && (
+              <p className="mt-1.5 flex items-center gap-1.5 text-[12px] text-[var(--done)]">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{autonomy.lastProposalNote}</span>
+              </p>
+            )}
             {(dist.lastError || autonomy.lastProposalError) && (
               <p className="mt-1.5 flex items-center gap-1.5 text-[12px] text-[var(--danger)]">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -194,7 +209,13 @@ export function AutonomyPanel({
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              <span>{autonomy.generatingProposals ? '生成中…' : '改善案を生成'}</span>
+              <span>
+                {autonomy.generatingProposals
+                  ? '確認中…'
+                  : onlyMajorIssues
+                    ? 'バグ・不整合を確認'
+                    : '改善案を生成'}
+              </span>
             </button>
           </div>
         </div>
@@ -220,10 +241,16 @@ export function AutonomyPanel({
         {visibleProposals.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-6 py-10 text-center">
             <p className="text-[15px] font-medium text-[var(--ink)]">
-              まだ改善案が生成されていません
+              {onlyMajorIssues
+                ? '現在、対応が必要な大きなバグや不整合はありません'
+                : 'まだ改善案が生成されていません'}
             </p>
             <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-[var(--ink-2)]">
-              上の「対話を蒸留」または「改善案を生成」を押すと、Mem0 に蓄積された過去の好み・課題から改善案を作り、最適な選択肢まで自動で決定してここに表示します。
+              {autonomy.lastProposalNote
+                ? autonomy.lastProposalNote
+                : onlyMajorIssues
+                  ? '大きなバグや重大な不整合が見つからない場合は改善案を作成しません（設定から通常モードへ切り替えることもできます）。'
+                  : '上の「対話を蒸留」または「改善案を生成」を押すと、Mem0 に蓄積された過去の好み・課題から改善案を作り、最適な選択肢まで自動で決定してここに表示します。'}
             </p>
           </div>
         ) : (
@@ -246,6 +273,18 @@ export function AutonomyPanel({
                         <span className="font-mono-data rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--ink)]">
                           {proposal.projectName}
                         </span>
+                        {(proposal.severity === 'critical' || proposal.severity === 'major') && (
+                          <span
+                            className="font-mono-data rounded border px-2 py-0.5 text-[11px] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--danger-bg)',
+                              color: 'var(--danger)',
+                              borderColor: 'var(--danger-border)',
+                            }}
+                          >
+                            {proposal.severity === 'critical' ? '致命的' : '重大'}
+                          </span>
+                        )}
                         <span className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-2)]">
                           {CATEGORY_LABEL[proposal.category] ?? proposal.category}
                         </span>
@@ -271,6 +310,11 @@ export function AutonomyPanel({
                       <p className="text-[13.5px] leading-relaxed text-[var(--ink-2)]">
                         {proposal.problem}
                       </p>
+                      {proposal.issueEvidence && (
+                        <p className="text-[12px] leading-relaxed text-[var(--danger)]">
+                          検出根拠: {proposal.issueEvidence}
+                        </p>
+                      )}
                     </div>
 
                     <button

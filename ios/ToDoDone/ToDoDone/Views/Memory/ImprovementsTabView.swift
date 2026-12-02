@@ -27,9 +27,19 @@ struct ImprovementsTabView: View {
                 Section {
                     if visibleProposals.isEmpty {
                         ContentUnavailableView {
-                            Label("改善案はまだありません", systemImage: "sparkles")
+                            Label(
+                                store.settings.proposeOnlyMajorIssues
+                                    ? "重大なバグ・不整合はありません"
+                                    : "改善案はまだありません",
+                                systemImage: store.settings.proposeOnlyMajorIssues ? "checkmark.shield" : "sparkles"
+                            )
                         } description: {
-                            Text("「対話を蒸留」または「改善案を生成」をタップすると、Mem0 に蒸留された過去対話から改善案を作り、最適な選択肢を自動で選んで表示します。")
+                            Text(
+                                store.autonomy.lastProposalNote
+                                    ?? (store.settings.proposeOnlyMajorIssues
+                                        ? "大きなバグや不整合が確認されない場合は改善案を作成しません。"
+                                        : "「対話を蒸留」または「改善案を生成」をタップすると、Mem0 に蒸留された過去対話から改善案を作り、最適な選択肢を自動で選んで表示します。")
+                            )
                         }
                         .padding(.vertical, 12)
                         .listRowBackground(Color.clear)
@@ -148,6 +158,12 @@ struct ImprovementsTabView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
+            if let note = store.autonomy.lastProposalNote, !note.isEmpty, !store.autonomy.generatingProposals {
+                Label(note, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.done)
+            }
+
             if let err = dist.lastError ?? store.autonomy.lastProposalError, !err.isEmpty {
                 Label(err, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -168,7 +184,12 @@ struct ImprovementsTabView: View {
                 Button {
                     Task { await store.generateProposals(count: 3) }
                 } label: {
-                    Label(store.autonomy.generatingProposals ? "生成中…" : "改善案を生成", systemImage: "sparkles")
+                    Label(
+                        store.autonomy.generatingProposals
+                            ? "確認中…"
+                            : (store.settings.proposeOnlyMajorIssues ? "バグ・不整合を確認" : "改善案を生成"),
+                        systemImage: "sparkles"
+                    )
                         .font(.footnote.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
@@ -196,6 +217,9 @@ struct ImprovementsTabView: View {
             // Badges
             HStack(spacing: 6) {
                 ProjectTag(name: proposal.projectName)
+                if let sev = proposal.severityLabel {
+                    StatusPill(text: sev, tone: .danger)
+                }
                 StatusPill(text: proposal.categoryLabel, tone: .neutral)
                 StatusPill(text: proposal.statusLabel, tone: statusTone)
                 Spacer()
@@ -215,6 +239,13 @@ struct ImprovementsTabView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let ev = proposal.issueEvidence, !ev.isEmpty {
+                Text("検出根拠: \(ev)")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             // Mem0 Basis
             if !proposal.memoryBasis.isEmpty {

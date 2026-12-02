@@ -15,6 +15,7 @@ import {
   buildSpecSystemPrompt,
   buildSpecUserPrompt,
   extractJsonObject,
+  extractProposalNoIssueReason,
   hashMessageText,
   normalizeAutoOptionSelection,
   normalizeAutoTestEvaluation,
@@ -289,18 +290,24 @@ export async function distillConversationsViaServer(
 export async function generateProposalsViaServer(
   settings: AppSettings,
   input: ImprovementProposalGenerationInput,
-): Promise<{ proposals: NormalizedProposalDraft[]; model: string }> {
+): Promise<{ proposals: NormalizedProposalDraft[]; noIssueReason: string | null; model: string }> {
+  const onlyMajorIssues = input.onlyMajorIssues !== false;
   const { model, content } = await callLlmChat(
-    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.35, 0.4) },
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, onlyMajorIssues ? 0.2 : 0.35) },
     [
-      { role: 'system', content: buildImprovementProposalsSystemPrompt() },
-      { role: 'user', content: buildImprovementProposalsUserPrompt(input) },
+      { role: 'system', content: buildImprovementProposalsSystemPrompt(onlyMajorIssues) },
+      { role: 'user', content: buildImprovementProposalsUserPrompt({ ...input, onlyMajorIssues }) },
     ],
-    180_000,
+    240_000,
   );
-  const parsed = extractJsonObject<{ proposals?: unknown } & Record<string, unknown>>(content);
-  const proposals = normalizeImprovementProposals(parsed, input.overview, input.existingTitles);
-  return { proposals, model };
+  const parsed = extractJsonObject<
+    { proposals?: unknown; noIssueReason?: unknown } & Record<string, unknown>
+  >(content);
+  const proposals = normalizeImprovementProposals(parsed, input.overview, input.existingTitles, {
+    onlyMajorIssues,
+  });
+  const noIssueReason = extractProposalNoIssueReason(parsed);
+  return { proposals, noIssueReason, model };
 }
 
 export async function selectOptionViaServer(

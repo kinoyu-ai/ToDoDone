@@ -7,6 +7,7 @@ import {
   buildSpecUserPrompt,
   extractHumanActionHeuristic,
   extractJsonObject,
+  extractProposalNoIssueReason,
   extractQuestionFromMessage,
   formatMem0ContextBlock,
   normalizeAutoOptionSelection,
@@ -238,25 +239,47 @@ test('normalizeDistilledFacts deduplicates and validates categories', () => {
   assert.match(prompt, /自動でテストしてほしい/);
 });
 
-test('normalizeImprovementProposals enforces >=2 options and avoids duplicate titles', () => {
+test('normalizeImprovementProposals enforces major-issue gate, >=2 options, and avoids duplicate titles', () => {
   const drafts = normalizeImprovementProposals(
     {
       proposals: [
         {
           projectName: 'ToDoDone',
           title: '既存の改善案',
-          category: 'ux',
+          category: 'reliability',
+          severity: 'major',
+          issueEvidence: '自動テストで失敗が継続している',
           problem: '重複なので除外されるべき',
           options: [{ id: 'a', label: '案A', summary: '説明A', pros: '利点', cons: '欠点', specInstruction: '指示A' }],
         },
         {
           projectName: 'ToDoDone',
-          title: '改善案の自動提案ボードを追加',
-          category: 'automation',
-          problem: 'Mem0の記憶を活かして先回りで改善提案を出したい',
-          memoryBasis: ['人間アクションを減らしたい'],
+          title: 'あると便利な微調整案',
+          category: 'ux',
+          severity: 'minor',
+          issueEvidence: '見た目を少し良くできる',
+          problem: '軽微な改善なので除外されるべき',
+          options: [{ id: 'a', label: '案A', summary: '説明A', pros: '利点', cons: '欠点', specInstruction: '指示A' }],
+        },
+        {
+          projectName: 'ToDoDone',
+          title: '根拠なしの重大扱い案',
+          category: 'reliability',
+          severity: 'major',
+          issueEvidence: '',
+          problem: '具体的根拠がないため除外されるべき',
+          options: [{ id: 'a', label: '案A', summary: '説明A', pros: '利点', cons: '欠点', specInstruction: '指示A' }],
+        },
+        {
+          projectName: 'ToDoDone',
+          title: '設定同期の不整合で保存値が戻る不具合',
+          category: 'reliability',
+          severity: 'major',
+          issueEvidence: '自動テスト bug_found: 設定保存後にリロードすると既定値へ戻る',
+          problem: '設定変更が永続化されず画面表示と不整合が起きている',
+          memoryBasis: ['設定の整合性を重視'],
           options: [
-            { id: 'opt-1', label: '一覧に表示してワンタップ実行', summary: '改善案と自動選択結果を表示する', pros: '安全', cons: '手動承認1回', specInstruction: '改善案タブを作る' },
+            { id: 'opt-1', label: '保存直後にサーバー値で同期する', summary: '保存結果で画面を最新化する', pros: '不整合を確実に解消', cons: '確認が必要', specInstruction: '設定保存後にサーバー側の最新状態と画面を一致させてください。' },
           ],
         },
       ],
@@ -265,14 +288,50 @@ test('normalizeImprovementProposals enforces >=2 options and avoids duplicate ti
     ['既存の改善案'],
   );
   assert.equal(drafts.length, 1);
-  assert.equal(drafts[0].title, '改善案の自動提案ボードを追加');
+  assert.equal(drafts[0].title, '設定同期の不整合で保存値が戻る不具合');
+  assert.equal(drafts[0].severity, 'major');
+  assert.ok(drafts[0].issueEvidence);
   assert.ok(drafts[0].options.length >= 2);
+
+  // Empty result when no major bugs or inconsistencies exist
+  const emptyRaw = {
+    noIssueReason: '現在、対応が必要な大きなバグや不整合は確認されませんでした。',
+    proposals: [],
+  };
+  assert.equal(normalizeImprovementProposals(emptyRaw, EMPTY_ORCA_OVERVIEW, []).length, 0);
+  assert.equal(
+    extractProposalNoIssueReason(emptyRaw),
+    '現在、対応が必要な大きなバグや不整合は確認されませんでした。',
+  );
+
+  // Relaxed mode allows minor proposals when explicitly disabled
+  const relaxed = normalizeImprovementProposals(
+    {
+      proposals: [
+        {
+          projectName: 'ToDoDone',
+          title: 'ちょっとした便利機能',
+          category: 'feature',
+          severity: 'minor',
+          problem: 'あると便利',
+          options: [],
+        },
+      ],
+    },
+    EMPTY_ORCA_OVERVIEW,
+    [],
+    { onlyMajorIssues: false },
+  );
+  assert.equal(relaxed.length, 1);
+
   const prompt = buildImprovementProposalsUserPrompt({
     memories: [{ id: 'm1', memory: '確認なしで自動テストしたい' }],
     overview: EMPTY_ORCA_OVERVIEW,
     existingTitles: ['既存の改善案'],
+    onlyMajorIssues: true,
   });
   assert.match(prompt, /確認なしで自動テストしたい/);
+  assert.match(prompt, /未解決の大きなバグや重大な不整合/);
 });
 
 test('normalizeAutoOptionSelection enforces physical device_action safety guard', () => {

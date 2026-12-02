@@ -363,6 +363,7 @@ struct AppSettings: Codable, Hashable, Sendable {
     var mem0MaxResults: Int
     var autoDistillEnabled: Bool
     var autoProposeEnabled: Bool
+    var proposeOnlyMajorIssues: Bool
     var autoSelectOptionsEnabled: Bool
     var autoExecuteProposalsEnabled: Bool
     var autoProposeIntervalMinutes: Int
@@ -390,6 +391,7 @@ struct AppSettings: Codable, Hashable, Sendable {
         mem0MaxResults: 6,
         autoDistillEnabled: true,
         autoProposeEnabled: true,
+        proposeOnlyMajorIssues: true,
         autoSelectOptionsEnabled: true,
         autoExecuteProposalsEnabled: false,
         autoProposeIntervalMinutes: 60
@@ -418,6 +420,7 @@ struct AppSettings: Codable, Hashable, Sendable {
         mem0MaxResults: Int,
         autoDistillEnabled: Bool = true,
         autoProposeEnabled: Bool = true,
+        proposeOnlyMajorIssues: Bool = true,
         autoSelectOptionsEnabled: Bool = true,
         autoExecuteProposalsEnabled: Bool = false,
         autoProposeIntervalMinutes: Int = 60
@@ -444,6 +447,7 @@ struct AppSettings: Codable, Hashable, Sendable {
         self.mem0MaxResults = mem0MaxResults
         self.autoDistillEnabled = autoDistillEnabled
         self.autoProposeEnabled = autoProposeEnabled
+        self.proposeOnlyMajorIssues = proposeOnlyMajorIssues
         self.autoSelectOptionsEnabled = autoSelectOptionsEnabled
         self.autoExecuteProposalsEnabled = autoExecuteProposalsEnabled
         self.autoProposeIntervalMinutes = autoProposeIntervalMinutes
@@ -474,6 +478,7 @@ struct AppSettings: Codable, Hashable, Sendable {
         mem0MaxResults = (try? c.decode(Int.self, forKey: .mem0MaxResults)) ?? d.mem0MaxResults
         autoDistillEnabled = (try? c.decode(Bool.self, forKey: .autoDistillEnabled)) ?? d.autoDistillEnabled
         autoProposeEnabled = (try? c.decode(Bool.self, forKey: .autoProposeEnabled)) ?? d.autoProposeEnabled
+        proposeOnlyMajorIssues = (try? c.decode(Bool.self, forKey: .proposeOnlyMajorIssues)) ?? d.proposeOnlyMajorIssues
         autoSelectOptionsEnabled = (try? c.decode(Bool.self, forKey: .autoSelectOptionsEnabled)) ?? d.autoSelectOptionsEnabled
         autoExecuteProposalsEnabled = (try? c.decode(Bool.self, forKey: .autoExecuteProposalsEnabled)) ?? d.autoExecuteProposalsEnabled
         autoProposeIntervalMinutes = (try? c.decode(Int.self, forKey: .autoProposeIntervalMinutes)) ?? d.autoProposeIntervalMinutes
@@ -858,6 +863,8 @@ struct ImprovementProposal: Codable, Hashable, Sendable, Identifiable {
     let orcaSessionId: String?
     let title: String
     let category: String
+    let severity: String?
+    let issueEvidence: String?
     let problem: String
     let memoryBasis: [String]
     let options: [ImprovementProposalOption]
@@ -875,6 +882,14 @@ struct ImprovementProposal: Codable, Hashable, Sendable, Identifiable {
 
     var selectedOption: ImprovementProposalOption? {
         options.first { $0.id == selectedOptionId }
+    }
+
+    var severityLabel: String? {
+        switch severity {
+        case "critical": return "致命的"
+        case "major": return "重大"
+        default: return nil
+        }
     }
 
     var categoryLabel: String {
@@ -936,6 +951,7 @@ struct AutonomyOverview: Codable, Hashable, Sendable {
     var distillation: DistillationStatus
     var generatingProposals: Bool
     var lastProposalRunAt: String?
+    var lastProposalNote: String?
     var lastProposalError: String?
     var proposals: [ImprovementProposal]
     var autoDecisions: [AutoDecisionRecord]
@@ -944,6 +960,7 @@ struct AutonomyOverview: Codable, Hashable, Sendable {
         distillation: .empty,
         generatingProposals: false,
         lastProposalRunAt: nil,
+        lastProposalNote: nil,
         lastProposalError: nil,
         proposals: [],
         autoDecisions: []

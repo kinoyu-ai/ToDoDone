@@ -275,6 +275,7 @@ struct SettingsTabView: View {
 
                     Toggle("Orca / Antigravity 対話を自動蒸留", isOn: $draft.autoDistillEnabled)
                     Toggle("Mem0 から改善案を自動生成", isOn: $draft.autoProposeEnabled)
+                    Toggle("大きなバグ・不整合のみ提案（問題なければ何もしない）", isOn: $draft.proposeOnlyMajorIssues)
                     Toggle("選択肢を Mem0 で自動選択", isOn: $draft.autoSelectOptionsEnabled)
                     Toggle("選択済の改善案を Orca へ自動投入", isOn: $draft.autoExecuteProposalsEnabled)
                     Stepper(value: $draft.autoProposeIntervalMinutes, in: 10 ... 360, step: 10) {

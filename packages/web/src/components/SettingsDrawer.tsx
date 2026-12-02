@@ -474,6 +474,15 @@ export function SettingsDrawer({
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
                   <input
                     type="checkbox"
+                    checked={draft.proposeOnlyMajorIssues !== false}
+                    onChange={(e) => update('proposeOnlyMajorIssues', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--ink)]"
+                  />
+                  <span>大きなバグや不整合がある場合のみ提案する（問題がなければ何もしない）</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
+                  <input
+                    type="checkbox"
                     checked={draft.autoSelectOptionsEnabled}
                     onChange={(e) => update('autoSelectOptionsEnabled', e.target.checked)}
                     className="h-4 w-4 accent-[var(--ink)]"

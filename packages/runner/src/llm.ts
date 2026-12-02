@@ -20,6 +20,7 @@ import {
   buildTriageSystemPrompt,
   buildTriageUserPrompt,
   extractJsonObject,
+  extractProposalNoIssueReason,
   hashMessageText,
   normalizeAutoOptionSelection,
   normalizeAutoTestEvaluation,
@@ -430,19 +431,25 @@ export async function generateProposalsWithLocalLlm(
   settings: AppSettings,
   input: ImprovementProposalGenerationInput,
   hubProxy?: HubLlmProxy,
-): Promise<{ proposals: NormalizedProposalDraft[]; model: string }> {
+): Promise<{ proposals: NormalizedProposalDraft[]; noIssueReason: string | null; model: string }> {
+  const onlyMajorIssues = input.onlyMajorIssues !== false;
   const { model, content } = await callLocalLlm(
-    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.35, 0.4) },
+    { ...settings, llmTemperature: Math.min(settings.llmTemperature ?? 0.3, onlyMajorIssues ? 0.2 : 0.35) },
     [
-      { role: 'system', content: buildImprovementProposalsSystemPrompt() },
-      { role: 'user', content: buildImprovementProposalsUserPrompt(input) },
+      { role: 'system', content: buildImprovementProposalsSystemPrompt(onlyMajorIssues) },
+      { role: 'user', content: buildImprovementProposalsUserPrompt({ ...input, onlyMajorIssues }) },
     ],
     180_000,
     hubProxy,
   );
-  const parsed = extractJsonObject<{ proposals?: unknown } & Record<string, unknown>>(content);
-  const proposals = normalizeImprovementProposals(parsed, input.overview, input.existingTitles);
-  return { proposals, model };
+  const parsed = extractJsonObject<
+    { proposals?: unknown; noIssueReason?: unknown } & Record<string, unknown>
+  >(content);
+  const proposals = normalizeImprovementProposals(parsed, input.overview, input.existingTitles, {
+    onlyMajorIssues,
+  });
+  const noIssueReason = extractProposalNoIssueReason(parsed);
+  return { proposals, noIssueReason, model };
 }
 
 export async function selectOptionWithLocalLlm(

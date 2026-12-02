@@ -414,6 +414,24 @@ test('Autonomy DB and REST API manage proposals, option selection, execution, an
     assert.equal(disRes.status, 200);
     const disData = (await disRes.json()) as { proposal: { status: string } };
     assert.equal(disData.proposal.status, 'dismissed');
+
+    // Major-issues-only gate: with no failing projects/tasks, POST /api/autonomy/propose
+    // skips LLM generation and records a clear non-error note instead of inventing proposals.
+    const propRes = await fetch(`${base}/api/autonomy/propose`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count: 3, wait: true }),
+    });
+    assert.equal(propRes.status, 201);
+    const propData = (await propRes.json()) as {
+      ok: boolean;
+      created: unknown[];
+      autonomy: { lastProposalNote: string | null; lastProposalError: string | null };
+    };
+    assert.equal(propData.ok, true);
+    assert.equal(propData.created.length, 0);
+    assert.equal(propData.autonomy.lastProposalError, null);
+    assert.match(propData.autonomy.lastProposalNote || '', /大きなバグや不整合/);
   } finally {
     await app.stop();
   }
