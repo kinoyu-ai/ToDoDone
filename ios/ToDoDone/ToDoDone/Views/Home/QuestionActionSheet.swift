@@ -274,7 +274,7 @@ struct QuestionActionSheet: View {
                     }
 
                     // Secondary actions row
-                    if !isDeviceAction {
+                    if actionKind != .deviceAction {
                         Button {
                             Task {
                                 isSending = true
