@@ -1,0 +1,115 @@
+name: Build iOS IPA (todoo)
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    name: Test & Build Unsigned IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode & SDK versions
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Run unit tests on iOS Simulator
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          print(candidates[0][2])
+          ')
+          echo "Using Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -project ios/ToDoDone/ToDoDone.xcodeproj \
+            -scheme ToDoDone \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build/TestDerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned Release iOS app (arm64)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project ios/ToDoDone/ToDoDone.xcodeproj \
+            -scheme ToDoDone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned ToDoDone.ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ToDoDone.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: $APP_PATH not found"
+            exit 1
+          fi
+          rm -rf build/ipa-stage build/ToDoDone.ipa
+          mkdir -p build/ipa-stage/Payload
+          cp -R "$APP_PATH" build/ipa-stage/Payload/ToDoDone.app
+          rm -rf build/ipa-stage/Payload/ToDoDone.app/_CodeSignature
+          (cd build/ipa-stage && zip -r -y ../ToDoDone.ipa Payload)
+          ls -lh build/ToDoDone.ipa
+          unzip -l build/ToDoDone.ipa | head -n 30
+
+      - name: Upload ToDoDone.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToDoDone-iOS-IPA
+          path: build/ToDoDone.ipa
+          retention-days: 30
+
+      - name: Publish rolling ios-latest release
+        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="ios-latest"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Unsigned iOS build (\`${SHORT_SHA}\`). Install on iPhone using Sideloadly (Windows), AltStore, or SideStore — no Mac or paid Apple Developer account required."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/ToDoDone.ipa --clobber
+            gh release edit "$TAG" \
+              --title "todoo iOS (Latest · ${SHORT_SHA})" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          else
+            gh release create "$TAG" build/ToDoDone.ipa \
+              --title "todoo iOS (Latest · ${SHORT_SHA})" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi

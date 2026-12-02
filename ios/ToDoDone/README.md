@@ -15,6 +15,16 @@
   - **記憶 (Mem0)**: セルフホスト Mem0 の稼働確認、日本語対応の意味検索（`.searchable`）、手動記憶追加、スワイプ削除。
   - **設定**: **Tailscale (`http://100.111.213.86:3770`)** / **自宅 LAN (`http://192.168.1.109:3770`)** / **カスタム URL** のワンタップ切替と自動フォールバック、外観切替（システム / ライト / ダーク）、ローカル LLM プリセット、Mem0 設定。
 
+## Mac 不要：GitHub Actions で `.ipa` をビルドして iPhone に入れる手順
+
+`.github/workflows/ios-build.yml` により、`ios/` を変更して push（または Actions タブから手動実行）するだけで、GitHub の macOS ランナーがユニットテスト実行 → 未署名 `ToDoDone.ipa` ビルド → **Releases (`ios-latest`)** と **Actions Artifact** へ自動公開します。
+
+1. GitHub の **Releases (`ios-latest`)** から `ToDoDone.ipa` をダウンロードします。
+2. 以下のいずれかで iPhone に署名・インストールします（Apple Developer 有料アカウント不要）：
+   - **Windows PC から入れる（一番簡単）**: [Sideloadly](https://sideloadly.io/) に iPhone を USB 接続し、`ToDoDone.ipa` をドラッグ＆ドロップ → Apple ID で署名してインストール。
+   - **iPhone 単体で入れる**: **SideStore** または **AltStore** が入っていれば、iPhone の Safari で `ToDoDone.ipa` をダウンロードしてそのままインポート。
+3. 初回起動前に iPhone の **設定 → 一般 → VPNとデバイス管理** でご自身の Apple ID を「信頼」してください。初回起動時にローカルネットワーク許可ダイアログが出たら **許可** をタップします。
+
 ## Mac / Xcode でのビルド・実機インストール手順
 
 `ToDoDone.xcodeproj` はそのまま Xcode で開けます（XcodeGen のインストール不要）。
