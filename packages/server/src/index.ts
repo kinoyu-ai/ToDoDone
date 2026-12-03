@@ -873,7 +873,7 @@ export function createAppServer(options: ServerOptions = {}) {
           try {
             const tr = await hub.callRunnerRpc<OrcaSessionTranscript>(
               'orca_read_session',
-              { sessionId: activeTranscriptSessionId, limit: 35 },
+              { sessionId: activeTranscriptSessionId, limit: 100 },
               10_000,
             );
             const msgEntries = (tr.entries ?? [])
