@@ -3,10 +3,12 @@ import type {
   AutoTestBugItem,
   AutoTestEvaluation,
   AutoTestJudgment,
+  CommandShellKind,
   CriterionEvaluation,
   DistillableConversation,
   DistilledMemoryCategory,
   DistilledMemoryFact,
+  ExtractedCommand,
   ExtractedQuestion,
   ExtractedQuestionOption,
   HumanActionKind,
@@ -785,6 +787,224 @@ export function hashMessageText(text: string | null | undefined): string {
   return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+// ---------------------------------------------------------------------------
+// One-Touch Runnable Command Extraction & Completion-Stop Detection
+// ---------------------------------------------------------------------------
+
+const DANGEROUS_COMMAND_RE =
+  /(?:\brm\s+-[a-z]*r[a-z]*f\b|\brm\s+-[a-z]*f[a-z]*r\b|\bremove-item\b[^\n]*-recurse|\bdel\s+\/[a-z]*[sqf]|\brdm?\s+\/s|\bformat\s+[a-z]:|\bshutdown\b|\breboot\b|\bdiskpart\b|\breg\s+delete\b|\bgit\s+reset\s+--hard\b|\bgit\s+push\b[^\n]*(?:--force|-f\b)|\bgit\s+clean\s+-[a-z]*f|\bdrop\s+(?:table|database)\b|\bmkfs\b|\bdd\s+if=|\btaskkill\s+\/f\s+\/im\s+(?:explorer|winlogon|lsass|csrss))/i;
+
+export function isDangerousCommand(command: string): boolean {
+  return DANGEROUS_COMMAND_RE.test(command.trim());
+}
+
+const KNOWN_CLI_PREFIX_RE =
+  /^(?:(?:\.\s+)?(?:\.[\\/][^\s]+\.(?:ps1|bat|cmd|sh|exe|py)\b|\.[\\/][^\s]+)|(?:npm|npx|pnpm|yarn|bun|node|deno|python|python3|py|pip|pip3|pytest|uv|cargo|rustc|rustup|dotnet|git|gh|orca|ssh|scp|rsync|docker|docker-compose|curl|wget|xcodebuild|xcodegen|powershell|pwsh|cmd|bash|sh|systemctl|journalctl|sudo|winget|choco|scoop|brew|make|cmake|ninja|go|flutter|dart|adb|fastboot|uvicorn|vite|tsc|eslint|vitest|jest|playwright|gradlew|\.\/gradlew|\.\\gradlew|cd)\b)/i;
+
+const FENCE_SHELL_LANGS: Record<string, CommandShellKind> = {
+  powershell: 'powershell',
+  pwsh: 'powershell',
+  ps1: 'powershell',
+  bash: 'bash',
+  sh: 'sh',
+  zsh: 'bash',
+  shell: 'sh',
+  console: 'sh',
+  terminal: 'sh',
+  cmd: 'cmd',
+  bat: 'cmd',
+  dos: 'cmd',
+};
+
+function stripShellPrompt(line: string): string {
+  return line
+    .trim()
+    .replace(/^(?:PS\s+[A-Za-z]:\\[^>]*>\s*|PS>\s*|\$\s+|>\s+)/, '')
+    .trim();
+}
+
+function isPlaceholderCommand(cmd: string): boolean {
+  if (cmd.length < 3 || cmd.length > 600) return true;
+  if (/^https?:\/\//i.test(cmd)) return true;
+  // Reject template placeholders like <branch> or <id> when un-filled
+  if (/<[a-zA-Z0-9_-]{2,}>/.test(cmd)) return true;
+  if (/^\.\.\.|^#|^\/\/|^REM\s/i.test(cmd)) return true;
+  return false;
+}
+
+function inferCommandShell(cmd: string, hint?: CommandShellKind): CommandShellKind {
+  if (hint) return hint;
+  if (/(?:\.ps1\b|\.\s+\.\\|\$[A-Za-z_]|Get-|Set-|Invoke-|Start-|Stop-|Restart-)/i.test(cmd)) {
+    return 'powershell';
+  }
+  if (/^\.\\|&&/.test(cmd) && !/\bexport\s+/.test(cmd)) {
+    return /\.\\/.test(cmd) && cmd.includes(';') ? 'powershell' : 'cmd';
+  }
+  if (/^(?:sudo|systemctl|journalctl|\.\/|export\s+)/i.test(cmd)) {
+    return 'bash';
+  }
+  return 'powershell';
+}
+
+function inferCommandLabel(cmd: string): string {
+  const clean = cmd.replace(/\s+/g, ' ').trim();
+  if (/\b(?:pytest|cargo\s+test|npm\s+(?:run\s+)?test|dotnet\s+test|vitest|jest|go\s+test)\b/i.test(clean)) {
+    return 'テストを実行';
+  }
+  if (/\b(?:npm\s+run\s+build|cargo\s+build|dotnet\s+build|vite\s+build|tsc\b|xcodebuild)\b/i.test(clean)) {
+    return 'ビルドを実行';
+  }
+  if (/\b(?:npm\s+run\s+dev|npm\s+start|vite\b|uvicorn\b)/i.test(clean)) {
+    return '開発サーバーを起動';
+  }
+  if (/\b(?:npm\s+(?:ci|install)|pip\s+install|pnpm\s+install|yarn\s+install)\b/i.test(clean)) {
+    return '依存パッケージを導入';
+  }
+  if (/\bgit\s+push\b/i.test(clean)) return 'Git Push を実行';
+  if (/\bgit\s+pull\b/i.test(clean)) return 'Git Pull を実行';
+  if (/\bgit\s+status\b/i.test(clean)) return 'Git 状態を確認';
+  if (/deploy/i.test(clean)) return 'デプロイを実行';
+  if (/^ssh\b/i.test(clean)) return 'SSH コマンドを実行';
+  if (/^\.?[\\/].*\.ps1\b/i.test(clean)) return 'PowerShell スクリプト実行';
+  const short = clean.length > 34 ? `${clean.slice(0, 32)}…` : clean;
+  return short;
+}
+
+/**
+ * Deterministically extract runnable shell commands from an Orca assistant reply
+ * (fenced shell blocks + inline backtick commands matching known CLI tools).
+ */
+export function extractCommandsFromMessage(rawText: string | null | undefined): ExtractedCommand[] {
+  if (!rawText || !rawText.trim()) return [];
+  const text = rawText.trim();
+  const candidates: Array<{ command: string; shell?: CommandShellKind; label?: string }> = [];
+
+  // 1. Fenced code blocks
+  const fenceRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRe.exec(text)) !== null) {
+    const lang = (match[1] || '').trim().toLowerCase();
+    const body = match[2] || '';
+    const shellHint = FENCE_SHELL_LANGS[lang];
+    const isUnlabeled = lang === '';
+
+    // Skip clearly non-shell languages (json, ts, swift, html, css, yaml, diff, etc.)
+    if (!shellHint && !isUnlabeled) continue;
+
+    const rawLines = body
+      .split(/\r?\n/)
+      .map((l) => stripShellPrompt(l))
+      .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('//'));
+
+    if (rawLines.length === 0) continue;
+
+    // For unlabeled blocks, require every non-empty line to look like a CLI command
+    if (isUnlabeled && !rawLines.every((l) => KNOWN_CLI_PREFIX_RE.test(l))) {
+      continue;
+    }
+
+    // If a short 2-3 line block starts with `cd ...` or `. .\env.ps1`, join as a single runnable command
+    if (
+      rawLines.length >= 2 &&
+      rawLines.length <= 4 &&
+      (/^(?:cd\s+|\.\s+\.[\\/])/i.test(rawLines[0]) || rawLines.every((l) => KNOWN_CLI_PREFIX_RE.test(l)))
+    ) {
+      if (/^(?:cd\s+|\.\s+\.[\\/])/i.test(rawLines[0])) {
+        const joiner = shellHint === 'powershell' || /^\.\s+\.[\\/]/.test(rawLines[0]) ? '; ' : ' && ';
+        const joined = rawLines.join(joiner);
+        if (!isPlaceholderCommand(joined)) {
+          candidates.push({ command: joined, shell: shellHint });
+        }
+        continue;
+      }
+    }
+
+    for (const line of rawLines) {
+      if (!KNOWN_CLI_PREFIX_RE.test(line)) continue;
+      if (isPlaceholderCommand(line)) continue;
+      candidates.push({ command: line, shell: shellHint });
+    }
+  }
+
+  // 2. Inline backtick commands outside fenced blocks
+  const withoutFences = text.replace(/```[\s\S]*?```/g, ' ');
+  const inlineRe = /`([^`\r\n]{3,240})`/g;
+  while ((match = inlineRe.exec(withoutFences)) !== null) {
+    const cleaned = stripShellPrompt(match[1]);
+    if (!KNOWN_CLI_PREFIX_RE.test(cleaned)) continue;
+    // Skip bare tool names without arguments unless it's a script or `pytest`
+    if (!/\s/.test(cleaned) && !/^(?:\.[\\/]|pytest$)/i.test(cleaned)) continue;
+    if (isPlaceholderCommand(cleaned)) continue;
+    // Skip reply instructions printed by agent mail
+    if (/^orca\s+orchestration\s+reply\s+--id\b/i.test(cleaned)) continue;
+    candidates.push({ command: cleaned });
+  }
+
+  const unique: ExtractedCommand[] = [];
+  const seen = new Set<string>();
+  for (const item of candidates) {
+    const normalized = item.command.replace(/\s+/g, ' ').trim();
+    const key = normalized.toLowerCase();
+    if (!normalized || seen.has(key)) continue;
+    seen.add(key);
+    unique.push({
+      id: `cmd-${hashMessageText(normalized).slice(0, 10)}`,
+      label: item.label?.trim() || inferCommandLabel(normalized),
+      command: normalized,
+      shell: inferCommandShell(normalized, item.shell),
+      dangerous: isDangerousCommand(normalized),
+    });
+    if (unique.length >= 6) break;
+  }
+
+  return unique;
+}
+
+export function mergeExtractedCommands(
+  primary: ExtractedCommand[] | null | undefined,
+  secondary: ExtractedCommand[] | null | undefined,
+  maxItems = 6,
+): ExtractedCommand[] {
+  const out: ExtractedCommand[] = [];
+  const seen = new Set<string>();
+  for (const list of [primary ?? [], secondary ?? []]) {
+    for (const item of list) {
+      const cmd = (item?.command ?? '').trim();
+      if (!cmd || isPlaceholderCommand(cmd)) continue;
+      const key = cmd.replace(/\s+/g, ' ').toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        id: item.id || `cmd-${hashMessageText(cmd).slice(0, 10)}`,
+        label: (item.label || inferCommandLabel(cmd)).slice(0, 44),
+        command: cmd,
+        shell: item.shell || inferCommandShell(cmd),
+        dangerous: Boolean(item.dangerous) || isDangerousCommand(cmd),
+        description: item.description ?? null,
+      });
+      if (out.length >= maxItems) return out;
+    }
+  }
+  return out;
+}
+
+const NO_ACTION_COMPLETION_OPTION_RE =
+  /^(?:特になし|なし|不要|何もしない|なにもしない|完了|そのまま完了|このままで(?:OK|大丈夫|完了|よい|いい)|追加なし|終了|閉じる|対応不要|今のままでOK|問題なし|ok\s*・?\s*完了)/i;
+
+const NO_ACTION_COMPLETION_VALUE_RE =
+  /(?:特になし|特にありません|追加の(?:対応|作業|調整|変更)は(?:不要|ありません)|これ以上.*(?:不要|何もしない|なにもしない)|このまま完了|そのまま完了)/i;
+
+export function isNoActionCompletionOption(label?: string | null, value?: string | null): boolean {
+  const l = (label ?? '').trim();
+  const v = (value ?? '').trim();
+  if (l && NO_ACTION_COMPLETION_OPTION_RE.test(l)) return true;
+  if (v && NO_ACTION_COMPLETION_VALUE_RE.test(v)) return true;
+  return false;
+}
+
+const EXPLICIT_COMPLETED_NO_ACTION_RE =
+  /(?:現時点で(?:追加の)?(?:対応|操作|作業|確認)(?:[や・/／](?:対応|操作|作業|確認))*は(?:不要|ありません)|追加の(?:対応|操作|作業|確認)(?:[や・/／](?:対応|操作|作業|確認))*は(?:不要|ありません)|必要な(?:操作|対応|確認)は(?:ありません|不要)|今は確認不要|対応不要です|すべて完了(?:しており|しました)[^\n。]{0,36}(?:不要|ありません))/;
+
 export interface HumanActionAnalysisInput {
   projectName: string;
   sessionTitle?: string | null;
@@ -800,32 +1020,44 @@ export interface HumanActionAnalysisInput {
  */
 export function buildHumanActionAnalysisSystemPrompt(): string {
   return [
-    'あなたは「AIエージェント（Orca）からの返答を読み取り、人間側で必要なアクションを分かりやすく整理するアシスタント」です。',
-    '依頼者は iPad の一覧画面を見て、今自分が何をすればよいか（質問への回答・選択、または PC / スマホ / iPad / 実機 / ドローン / ブラウザなどの操作）を一目で把握し、ワンタップで返答したいと考えています。',
+    'あなたは「AIエージェント（Orca）からの返答を読み取り、人間側で必要なアクションや実行可能コマンド、そして作業が完了済みかどうかを整理するアシスタント」です。',
+    '依頼者は iPhone / iPad の一覧画面を見て、今自分が何をすればよいか（質問への回答・選択、PC/スマホ/実機の操作、または回答内に書かれたコマンドのワンタッチ実行）を一目で把握したいと考えています。',
+    '',
+    '【最優先ルール：完了と判断すればそれ以上なにもしない】',
+    '- 依頼されていた作業・実装・修正・確認・セットアップがすでに完了しており、必須の意思決定や操作が残っていない場合は、必ず `"completed": true`, `"needsHumanAction": false`, `"kind": "none"`, `"steps": []`, `"options": []` にしてください。',
+    '- 返答の末尾に「他に何かありますか？」「気になる点があれば教えてください」「追加の要望があればどうぞ」等の社交辞令・任意の締め文が付いているだけの完了報告も、必ず `"completed": true`, `"needsHumanAction": false` と判定してください（無駄に要対応にしないこと）。',
     '',
     '【分類 (`kind`) の基準】',
-    '- `"device_action"`: 人間が PC・スマホ・iPad・実機・ドローン・USB機器・Wi-Fi・ブラウザ画面・アプリ・設定などを操作する必要がある場合（例: 電源を入れる、Wi-Fiを繋ぐ、アプリを開く、ボタンを押す、画面を確認して試す、許可をクリックする、インストールする、再起動する）。質問と操作の両方がある場合も、操作が必要なら `"device_action"` を優先してください。',
-    '- `"question"`: 方針・見た目・機能・優先順位・仕様などについて、人間に質問・選択・回答を求めている場合。',
+    '- `"device_action"`: 人間が PC・スマホ・iPad・実機・ドローン・USB機器・Wi-Fi・ブラウザ画面・アプリ・設定などを操作する必要がある場合（質問と操作の両方がある場合も操作が必要なら `"device_action"` を優先）。',
+    '- `"question"`: 方針・見た目・機能・優先順位・仕様などについて、人間に必須の質問・選択・回答を求めている場合。',
     '- `"approval"`: デプロイ・削除・課金・設定変更・自動起動登録・次工程の実行など、人間からの許可・GOサインを待っている場合。',
-    '- `"review"`: 完成した画面や動作を人間に確認・フィードバックしてほしい場合。',
-    '- `"none"`: 単なる経過報告・待機報告・完了報告のみで、今すぐ人間が操作や回答をする必要がない場合。',
+    '- `"review"`: 完成した画面や動作を人間に確認・フィードバックしてほしい場合（単なる完了報告のみなら `"none"` + `"completed": true`）。',
+    '- `"none"`: 完了報告・経過報告・待機報告のみで、今すぐ人間が操作や回答をする必要がない場合。',
+    '',
+    '【回答内コマンドの抽出 (`commands`)】',
+    '- 返答本文の中に PC（Windows / PowerShell / bash 等）でそのまま実行できる具体的なコマンドが書かれている場合は、`commands` 配列に最大 4 件まで抽出してください（完了報告内の「動作確認用コマンド」等も含めてよい）。',
+    '- プレースホルダ（`<id>` 等）を含む未完成コマンドや単なるファイル名・変数名は入れないでください。コマンドが無い場合は `[]`。',
     '',
     '【重要な表現ルール】',
-    '- 技術的な専門用語・コード・ファイルパス・コマンド羅列は避け、人間がそのまま動ける平易な日本語で書いてください。',
-    '- `headline` は一覧画面のバッジ横にそのまま表示する短い見出し（24文字以内・体言止めまたは簡潔な指示）。',
-    '- `summary` は人間が何をしてほしいか／何を答えてほしいかを1〜2文で簡潔に要約。',
-    '- `steps` は PC や実機・ブラウザなどでの具体的な操作手順がある場合のみ 1〜5 個に分解して書く（質問のみや不要なら空配列 `[]`）。各要素の `target` には操作対象（例: `"PC"`, `"Tello本体"`, `"iPad"`, `"ブラウザ"`, `"スマホ"`, `"実機"` など短い名詞）を入れる。',
-    '- `options` は iPad からワンタップで Orca へ返せる回答ボタンを 2〜4 個作る。`device_action` の場合は必ず1つ目（`"recommended": true`）に「操作完了した・次へ進めて」系のボタンを入れる。`none` の場合は `[]`。',
+    '- `headline`, `summary`, `steps`, `options` には平易な日本語を使ってください。',
+    '- `headline` は一覧画面のバッジ横にそのまま表示する短い見出し（24文字以内）。',
+    '- `summary` は人間が何をしてほしいか／完了状況かを1〜2文で簡潔に要約。',
+    '- `steps` は PC や実機・ブラウザなどでの具体的な操作手順がある場合のみ 1〜5 個に分解（不要なら `[]`）。',
+    '- `options` はワンタップで Orca へ返せる回答ボタンを 2〜4 個作る。`completed: true` または `none` の場合は必ず `[]`。',
     '',
     '【出力フォーマット】',
     '必ず以下のキーのみを含む単一の JSON オブジェクトで出力してください（前置き・解説不要）。',
     '{',
+    '  "completed": true または false,',
     '  "needsHumanAction": true または false,',
     '  "kind": "device_action" | "question" | "approval" | "review" | "none",',
     '  "headline": "短い見出し（24文字以内）",',
     '  "summary": "人間向けの分かりやすい説明（1〜2文）",',
     '  "steps": [',
     '    { "target": "PC", "instruction": "具体的な操作内容" }',
+    '  ],',
+    '  "commands": [',
+    '    { "label": "短い実行ラベル", "command": "そのまま実行できるコマンド文字列", "shell": "powershell" }',
     '  ],',
     '  "options": [',
     '    { "label": "タップ用ボタン文言（短め）", "value": "Orcaに送信する自然な返答文", "recommended": true }',
@@ -886,15 +1118,68 @@ export function normalizeHumanActionPlan(
   }
 
   let needsHumanAction = typeof raw.needsHumanAction === 'boolean' ? raw.needsHumanAction : kind !== 'none';
-  if (steps.length > 0 && kind === 'none') {
+  let completed = typeof raw.completed === 'boolean' ? raw.completed : !needsHumanAction && kind === 'none';
+
+  // If explicitly marked completed with no required action, keep it strictly quiet
+  if (completed && (!needsHumanAction || kind === 'none')) {
+    needsHumanAction = false;
+    kind = 'none';
+  }
+  if (steps.length > 0 && kind === 'none' && !completed) {
     kind = 'device_action';
     needsHumanAction = true;
   }
   if (!needsHumanAction) {
     kind = 'none';
+    completed = true;
   } else if (kind === 'none') {
     kind = steps.length > 0 ? 'device_action' : 'question';
+    completed = false;
+  } else {
+    completed = false;
   }
+
+  // Extract & merge runnable commands (LLM-extracted + deterministic markdown fallback)
+  const rawCmds: unknown[] = Array.isArray(raw.commands) ? raw.commands : [];
+  const llmCommands: ExtractedCommand[] = [];
+  for (const item of rawCmds) {
+    if (typeof item === 'string' && item.trim()) {
+      const cmd = stripShellPrompt(item);
+      if (!isPlaceholderCommand(cmd)) {
+        llmCommands.push({
+          id: `cmd-${hashMessageText(cmd).slice(0, 10)}`,
+          label: inferCommandLabel(cmd),
+          command: cmd,
+          shell: inferCommandShell(cmd),
+          dangerous: isDangerousCommand(cmd),
+        });
+      }
+    } else if (item && typeof item === 'object') {
+      const o = item as { label?: unknown; command?: unknown; shell?: unknown; description?: unknown };
+      const cmd = stripShellPrompt(String(o.command ?? ''));
+      if (!cmd || isPlaceholderCommand(cmd)) continue;
+      const rawShell = typeof o.shell === 'string' ? o.shell.trim().toLowerCase() : '';
+      const shell: CommandShellKind = FENCE_SHELL_LANGS[rawShell] ?? inferCommandShell(cmd);
+      const label =
+        typeof o.label === 'string' && o.label.trim()
+          ? o.label.trim().slice(0, 44)
+          : inferCommandLabel(cmd);
+      const description =
+        typeof o.description === 'string' && o.description.trim()
+          ? o.description.trim().slice(0, 140)
+          : null;
+      llmCommands.push({
+        id: `cmd-${hashMessageText(cmd).slice(0, 10)}`,
+        label,
+        command: cmd,
+        shell,
+        dangerous: isDangerousCommand(cmd),
+        description,
+      });
+    }
+    if (llmCommands.length >= 6) break;
+  }
+  const commands = mergeExtractedCommands(llmCommands, extractCommandsFromMessage(fallbackMessage), 6);
 
   const rawOpts = Array.isArray(raw.options) ? raw.options : [];
   const options: ExtractedQuestionOption[] = [];
@@ -962,10 +1247,12 @@ export function normalizeHumanActionPlan(
 
   return {
     needsHumanAction,
+    completed,
     kind,
     headline,
     summary,
     steps: needsHumanAction ? steps : [],
+    commands,
     options: needsHumanAction ? options : [],
     source,
     model,
@@ -1022,16 +1309,40 @@ export function extractHumanActionHeuristic(
     if (steps.length >= 4) break;
   }
 
+  const commands = extractCommandsFromMessage(text);
+
+  // If the reply explicitly concludes with "no further action needed", respect completion immediately
+  if (EXPLICIT_COMPLETED_NO_ACTION_RE.test(text)) {
+    return normalizeHumanActionPlan(
+      {
+        completed: true,
+        needsHumanAction: false,
+        kind: 'none',
+        headline: '完了・対応不要',
+        summary: '作業が完了しており、現時点で追加の対応は不要です。',
+        steps: [],
+        commands,
+        options: [],
+      },
+      hash,
+      text,
+      undefined,
+      'heuristic',
+    );
+  }
+
   const question = extractQuestionFromMessage(text);
 
   if (steps.length > 0) {
     return normalizeHumanActionPlan(
       {
+        completed: false,
         needsHumanAction: true,
         kind: 'device_action',
         headline: steps[0].target ? `${steps[0].target}での操作が必要` : 'PC・デバイスの操作が必要',
         summary: question?.summary || steps[0].instruction,
         steps,
+        commands,
         options:
           question && question.options.length >= 2
             ? question.options
@@ -1062,11 +1373,13 @@ export function extractHumanActionHeuristic(
     const isApproval = approvalRegex.test(question.summary);
     return normalizeHumanActionPlan(
       {
+        completed: false,
         needsHumanAction: true,
         kind: isApproval ? 'approval' : 'question',
         headline: isApproval ? '実行の確認・許可待ち' : '質問への回答が必要',
         summary: question.summary,
         steps: [],
+        commands,
         options: question.options,
       },
       hash,
@@ -1795,21 +2108,22 @@ export function buildAutoSelectOptionSystemPrompt(): string {
     '- ユーザーの好み・過去の意思決定パターン・環境前提 (Mem0) に最も整合する選択肢を 1 つ選んでください（`selectedIndex` は 0 始まりの整数）。',
     '- `reason` には「なぜこの選択肢を選んだか」を、Mem0 の記憶と結び付けて平易な日本語 1〜2 文で説明してください。',
     '- `memoryBasis` には判断の決め手になった Mem0 の記憶・傾向を 1〜3 個、短く引用してください。',
-    '- **安全性・不実施優先ルール（特に `orca_question` モード）**:',
-    '  - 物理デバイスの操作確認（「電源を入れた」「USBを繋いだ」「実機で試した」等）、本番データ削除、課金・外部アカウント操作が必要な場合は、必ず `"canAutoSelect": false` にしてください（自動で嘘の「完了しました」を送信しないこと）。',
-    '  - エージェントから「追加の調整・改善をしますか？」「さらに機能追加しますか？」等の任意追加を尋ねられた場合、明確な大きなバグや不整合が確認されない限り、追加作業を要求せず **「特になし・完了」「そのまま完了」「やらない」** 等の終了・不実施系オプションを優先して選んでください。',
-    '  - 設計方針・UI・機能優先度・おすすめ案の選択・通常の開発続行承認など、ソフトウェア仕様の判断であれば `"canAutoSelect": true` にして積極的に選んでください。',
-    '- `proposal` モード（改善案の選択肢比較）では、必ず最善の 1 案を選び `"canAutoSelect": true` にしてください。',
+    '- **完了時ストップ ＆ 安全性ルール（特に `orca_question` モード）**:',
+    '  - 物理デバイスの操作確認（「電源を入れた」「USBを繋いだ」「実機で試した」等）、本番データ削除、課金・外部アカウント操作が必要な場合は、必ず `"canAutoSelect": false`, `"completedNoAction": false` にしてください（自動で嘘の「完了しました」を送信しないこと）。',
+    '  - **すでに作業や目的が完了しており、これ以上対応不要（例: 完了報告のあとの「他に何かありますか？」「追加の調整をしますか？」等に対し「特になし・完了」「そのまま完了」が最適）と判断した場合は、Orca へ返信して会話を再起動せず、必ず `"completedNoAction": true`, `"canAutoSelect": false` を返して何もしないでください。**',
+    '  - 設計方針・UI・機能優先度・おすすめ案の選択・未完タスクの続行承認など、まだ作業を続ける必要がある判断であれば `"canAutoSelect": true`, `"completedNoAction": false` にして選んでください。',
+    '- `proposal` モード（改善案の選択肢比較）では、必ず最善の 1 案を選び `"canAutoSelect": true`, `"completedNoAction": false` にしてください。',
     '',
     '【出力フォーマット】',
     '必ず以下のキーのみを含む単一の JSON オブジェクトで出力してください（前置き・解説不要）。',
     '{',
+    '  "completedNoAction": true または false,',
     '  "canAutoSelect": true または false,',
     '  "selectedIndex": 0から選択肢数-1の整数,',
     '  "confidence": 0から100の整数,',
-    '  "reason": "この選択肢を自動選択した理由（日本語1〜2文）",',
+    '  "reason": "この判断をした理由（日本語1〜2文）",',
     '  "memoryBasis": ["根拠になったMem0の記憶や傾向1"],',
-    '  "safetyNote": "canAutoSelectがfalseの場合のみ、人間確認が必要な理由（trueなら空文字）"',
+    '  "safetyNote": "canAutoSelectがfalseの場合のみ、人間確認が必要な理由または完了のため何もしない理由（trueなら空文字）"',
     '}',
   ].join('\n');
 }
@@ -1861,26 +2175,34 @@ export function normalizeAutoOptionSelection(
   // Hard safety guard: never auto-send physical device_action replies
   const isPhysicalDeviceAction =
     input.mode === 'orca_question' && input.actionKind === 'device_action';
+  const chosen = input.options[selectedIndex];
+  // Completion stop guard: if already completed / chosen option is "done / nothing more", do NOT send a reply to Orca
+  const completedNoAction =
+    input.mode === 'orca_question' &&
+    !isPhysicalDeviceAction &&
+    (Boolean(raw.completedNoAction) || isNoActionCompletionOption(chosen?.label, chosen?.detail));
+
   const canAutoSelect =
     input.mode === 'proposal'
       ? true
-      : isPhysicalDeviceAction
+      : isPhysicalDeviceAction || completedNoAction
         ? false
         : Boolean(raw.canAutoSelect);
 
   const rawConf =
     typeof raw.confidence === 'number' && Number.isFinite(raw.confidence)
       ? Math.round(raw.confidence)
-      : canAutoSelect
+      : canAutoSelect || completedNoAction
         ? 80
         : 45;
   const confidence = Math.max(0, Math.min(100, rawConf));
 
-  const chosen = input.options[selectedIndex];
   const reason =
     typeof raw.reason === 'string' && raw.reason.trim()
       ? raw.reason.trim().slice(0, 260)
-      : `過去の対話から蒸留した Mem0 の傾向に最も合致するため「${chosen?.label ?? '案1'}」を自動選択しました。`;
+      : completedNoAction
+        ? '作業はすでに完了しており追加対応不要と判断したため、これ以上何もせず終了しました。'
+        : `過去の対話から蒸留した Mem0 の傾向に最も合致するため「${chosen?.label ?? '案1'}」を自動選択しました。`;
 
   const memoryBasis = Array.isArray(raw.memoryBasis)
     ? raw.memoryBasis
@@ -1891,12 +2213,15 @@ export function normalizeAutoOptionSelection(
 
   const safetyNote = isPhysicalDeviceAction
     ? 'PC・実機デバイスの物理操作を含むため、自動送信せず確認待ちにしました。'
-    : typeof raw.safetyNote === 'string' && raw.safetyNote.trim()
-      ? raw.safetyNote.trim().slice(0, 180)
-      : null;
+    : completedNoAction
+      ? '完了と判断したため、Orca へ追加メッセージは送信せずそのまま終了しました。'
+      : typeof raw.safetyNote === 'string' && raw.safetyNote.trim()
+        ? raw.safetyNote.trim().slice(0, 180)
+        : null;
 
   return {
     canAutoSelect,
+    completedNoAction,
     selectedIndex,
     selectedOptionId: chosen?.id ?? null,
     reason,

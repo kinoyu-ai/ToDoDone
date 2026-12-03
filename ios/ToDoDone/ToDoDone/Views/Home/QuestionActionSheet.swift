@@ -10,6 +10,7 @@ struct QuestionSheetTarget: Identifiable, Hashable {
     let initialQuestion: ExtractedQuestion?
     let initialAction: HumanActionPlan?
     let initialAutoTest: AutoTestResult?
+    let initialCommands: [ExtractedCommand]
     let fallbackMessage: String?
 }
 
@@ -72,6 +73,25 @@ struct QuestionActionSheet: View {
 
     private var steps: [HumanActionStep] {
         actionPlan?.steps ?? []
+    }
+
+    private var runnableCommands: [ExtractedCommand] {
+        let lists: [[ExtractedCommand]] = [
+            transcript?.commands ?? [],
+            actionPlan?.commands ?? [],
+            target.initialCommands,
+        ]
+        var seen = Set<String>()
+        var out: [ExtractedCommand] = []
+        for list in lists {
+            for cmd in list {
+                let key = cmd.command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if key.isEmpty || seen.contains(key) { continue }
+                seen.insert(key)
+                out.append(cmd)
+            }
+        }
+        return out
     }
 
     private var options: [ExtractedQuestionOption] {
@@ -216,6 +236,16 @@ struct QuestionActionSheet: View {
                                 }
                                 .buttonStyle(.plain)
                             }
+                        }
+                    }
+
+                    // One-Touch Runnable Commands found in reply
+                    if !runnableCommands.isEmpty {
+                        CommandRunnerCard(
+                            sessionId: target.sessionId,
+                            commands: runnableCommands
+                        ) { formattedResult in
+                            await sendAnswer(formattedResult)
                         }
                     }
 

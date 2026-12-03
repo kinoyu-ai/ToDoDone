@@ -230,5 +230,45 @@ final class ToDoDoneTests: XCTestCase {
         XCTAssertEqual(autonomy.proposals[0].effectiveness?.badgeLabel, "高優先 · 高効果 (91点)")
         XCTAssertEqual(autonomy.proposals[0].selectedOption?.label, "自動選択して一覧表示")
         XCTAssertTrue(AppSettings.default.proposeOnlyMajorIssues)
+        XCTAssertTrue(AppSettings.default.stopWhenCompleted)
+    }
+
+    func testDecodeExtractedCommandAndExecutionResult() throws {
+        let cmdJSON = """
+        {
+          "id": "cmd-abc123",
+          "label": "テストを実行",
+          "command": "npm test",
+          "shell": "powershell",
+          "dangerous": false,
+          "description": null
+        }
+        """.data(using: .utf8)!
+        let cmd = try JSONDecoder().decode(ExtractedCommand.self, from: cmdJSON)
+        XCTAssertEqual(cmd.id, "cmd-abc123")
+        XCTAssertEqual(cmd.command, "npm test")
+        XCTAssertEqual(cmd.dangerous, false)
+
+        let execJSON = """
+        {
+          "ok": true,
+          "result": {
+            "command": "npm test",
+            "cwd": "D:\\\\AI\\\\Projects\\\\ToDoDone",
+            "shell": "powershell",
+            "exitCode": 0,
+            "passed": true,
+            "timedOut": false,
+            "durationMs": 1240,
+            "stdout": "all passed",
+            "stderr": "",
+            "executedAt": "2026-12-03T06:40:00.000Z"
+          }
+        }
+        """.data(using: .utf8)!
+        let env = try JSONDecoder().decode(CommandExecutionEnvelope.self, from: execJSON)
+        XCTAssertTrue(env.ok)
+        XCTAssertTrue(env.result.passed)
+        XCTAssertEqual(env.result.exitCode, 0)
     }
 }

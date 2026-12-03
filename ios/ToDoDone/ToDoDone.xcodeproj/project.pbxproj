@@ -17,6 +17,7 @@
 		0EE0B37EFB57AC99247CDDD3 /* ServerConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = B57B0809B335650ED41F49ED /* ServerConfig.swift */; };
 		41ABB53CF9AD9BE0DF0B9428 /* WebSocketClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2798967786FA55CABF39CAA2 /* WebSocketClient.swift */; };
 		16B007CF9DBA4925B8E3B91D /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB9887EE0EC6119C37873B25 /* AppStore.swift */; };
+		54D4998EAF389E539A969A49 /* CommandRunnerCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EF64E264283AC4FEC161316 /* CommandRunnerCard.swift */; };
 		9F14F735707BBC06087EBF4D /* ConnectionBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 311FA3A73820E9A3DFC790B1 /* ConnectionBannerView.swift */; };
 		DD0BA42046C9EB790E68E096 /* MarkdownTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A04C81EB16DABB0D737BE0E /* MarkdownTextView.swift */; };
 		6F79483FC9BD330B8D95F396 /* StatusBadgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF601E1A4043CBCBCDE9CF23 /* StatusBadgeView.swift */; };
@@ -28,8 +29,8 @@
 		8A19593978E7D5D8A39B7F01 /* QuestionActionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BF2ED62B1A4FB5ED8558C39 /* QuestionActionSheet.swift */; };
 		679D7223C553ACB4FF1B7D0B /* QuickCaptureSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8472885BC3665C0DADB8F4DC /* QuickCaptureSheet.swift */; };
 		D59E8C2BAB18A08B98EBA006 /* AddMemorySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAC2F241FA2843D530EB88DD /* AddMemorySheet.swift */; };
+		40F912612E47C4FA4C3EF2B7 /* ImprovementsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17D51834B87A0E2E5AF090EE /* ImprovementsTabView.swift */; };
 		770BB68DDED1BAF873616374 /* MemoryTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D99A673E4EC66081CAB5DB6D /* MemoryTabView.swift */; };
-		A1B2C3D4E5F60718293A4B5C /* ImprovementsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6E5D4C3B2A1908172635445 /* ImprovementsTabView.swift */; };
 		F901280620B7086EA31B6B2D /* SettingsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17AC9BC9FA58EB0D206B4223 /* SettingsTabView.swift */; };
 		9FB6CA93E7E76A671E6CC843 /* AutoTestDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42D904DCDCB5F955D845C31 /* AutoTestDetailSheet.swift */; };
 		2B6B95B5B8DF9928C052BAEA /* AutoTestTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AEE072FFF7F76BEC0ED7F07 /* AutoTestTabView.swift */; };
@@ -60,6 +61,7 @@
 		B57B0809B335650ED41F49ED /* ServerConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConfig.swift; sourceTree = "<group>"; };
 		2798967786FA55CABF39CAA2 /* WebSocketClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSocketClient.swift; sourceTree = "<group>"; };
 		AB9887EE0EC6119C37873B25 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
+		4EF64E264283AC4FEC161316 /* CommandRunnerCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandRunnerCard.swift; sourceTree = "<group>"; };
 		311FA3A73820E9A3DFC790B1 /* ConnectionBannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionBannerView.swift; sourceTree = "<group>"; };
 		1A04C81EB16DABB0D737BE0E /* MarkdownTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTextView.swift; sourceTree = "<group>"; };
 		CF601E1A4043CBCBCDE9CF23 /* StatusBadgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBadgeView.swift; sourceTree = "<group>"; };
@@ -71,8 +73,8 @@
 		0BF2ED62B1A4FB5ED8558C39 /* QuestionActionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionActionSheet.swift; sourceTree = "<group>"; };
 		8472885BC3665C0DADB8F4DC /* QuickCaptureSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCaptureSheet.swift; sourceTree = "<group>"; };
 		AAC2F241FA2843D530EB88DD /* AddMemorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddMemorySheet.swift; sourceTree = "<group>"; };
+		17D51834B87A0E2E5AF090EE /* ImprovementsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImprovementsTabView.swift; sourceTree = "<group>"; };
 		D99A673E4EC66081CAB5DB6D /* MemoryTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryTabView.swift; sourceTree = "<group>"; };
-		F6E5D4C3B2A1908172635445 /* ImprovementsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImprovementsTabView.swift; sourceTree = "<group>"; };
 		17AC9BC9FA58EB0D206B4223 /* SettingsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTabView.swift; sourceTree = "<group>"; };
 		E42D904DCDCB5F955D845C31 /* AutoTestDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTestDetailSheet.swift; sourceTree = "<group>"; };
 		3AEE072FFF7F76BEC0ED7F07 /* AutoTestTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTestTabView.swift; sourceTree = "<group>"; };
@@ -185,6 +187,7 @@
 		BACB44BF9E225A408228CA0C /* Components */ = {
 			isa = PBXGroup;
 			children = (
+				4EF64E264283AC4FEC161316 /* CommandRunnerCard.swift */,
 				311FA3A73820E9A3DFC790B1 /* ConnectionBannerView.swift */,
 				1A04C81EB16DABB0D737BE0E /* MarkdownTextView.swift */,
 				CF601E1A4043CBCBCDE9CF23 /* StatusBadgeView.swift */,
@@ -217,7 +220,7 @@
 			isa = PBXGroup;
 			children = (
 				AAC2F241FA2843D530EB88DD /* AddMemorySheet.swift */,
-				F6E5D4C3B2A1908172635445 /* ImprovementsTabView.swift */,
+				17D51834B87A0E2E5AF090EE /* ImprovementsTabView.swift */,
 				D99A673E4EC66081CAB5DB6D /* MemoryTabView.swift */,
 			);
 			path = Memory;
@@ -358,6 +361,7 @@
 				0EE0B37EFB57AC99247CDDD3 /* ServerConfig.swift in Sources */,
 				41ABB53CF9AD9BE0DF0B9428 /* WebSocketClient.swift in Sources */,
 				16B007CF9DBA4925B8E3B91D /* AppStore.swift in Sources */,
+				54D4998EAF389E539A969A49 /* CommandRunnerCard.swift in Sources */,
 				9F14F735707BBC06087EBF4D /* ConnectionBannerView.swift in Sources */,
 				DD0BA42046C9EB790E68E096 /* MarkdownTextView.swift in Sources */,
 				6F79483FC9BD330B8D95F396 /* StatusBadgeView.swift in Sources */,
@@ -369,8 +373,8 @@
 				8A19593978E7D5D8A39B7F01 /* QuestionActionSheet.swift in Sources */,
 				679D7223C553ACB4FF1B7D0B /* QuickCaptureSheet.swift in Sources */,
 				D59E8C2BAB18A08B98EBA006 /* AddMemorySheet.swift in Sources */,
+				40F912612E47C4FA4C3EF2B7 /* ImprovementsTabView.swift in Sources */,
 				770BB68DDED1BAF873616374 /* MemoryTabView.swift in Sources */,
-				A1B2C3D4E5F60718293A4B5C /* ImprovementsTabView.swift in Sources */,
 				F901280620B7086EA31B6B2D /* SettingsTabView.swift in Sources */,
 				9FB6CA93E7E76A671E6CC843 /* AutoTestDetailSheet.swift in Sources */,
 				2B6B95B5B8DF9928C052BAEA /* AutoTestTabView.swift in Sources */,

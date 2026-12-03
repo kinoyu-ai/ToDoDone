@@ -4,14 +4,18 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   ACTIVE_TASK_STATUSES,
   EMPTY_ORCA_OVERVIEW,
+  extractCommandsFromMessage,
   formatMem0ContextBlock,
   hashMessageText,
+  mergeExtractedCommands,
   normalizeAutoTestEvaluation,
   type AppSettings,
   type AutoDecisionRecord,
   type AutonomyOverview,
   type AutoTestEvaluation,
   type AutoTestResult,
+  type CommandExecutionResult,
+  type CommandShellKind,
   type CreateTaskInput,
   type DistillationStatus,
   type HumanActionPlan,
@@ -410,6 +414,8 @@ export class RealtimeHub {
   }
 
   private decorateOverviewWithHumanActions(overview: OrcaOverview): OrcaOverview {
+    const settings = this.db.getSettings();
+    const stopWhenCompleted = settings.stopWhenCompleted !== false;
     const visibleInbox = overview.inboxQuestions.filter((q) => !this.dismissed.inbox[q.id]);
     let totalAttention = visibleInbox.length;
     const projects = overview.projects.map((proj) => {
@@ -417,6 +423,7 @@ export class RealtimeHub {
       const worktrees = proj.worktrees.map((wt) => {
         const agents = wt.agents.map((agent) => {
           const fp = this.getOverviewFingerprint(agent);
+          const fallbackCommands = extractCommandsFromMessage(agent.lastAssistantMessage);
 
           const cachedTest = this.autoTestCache.get(agent.orcaSessionId);
           const matchesTest =
@@ -435,6 +442,7 @@ export class RealtimeHub {
               attentionReason: null,
               humanAction: null,
               extractedQuestion: null,
+              commands: fallbackCommands,
               autoTest,
             };
           }
@@ -447,7 +455,31 @@ export class RealtimeHub {
 
           if (matchesCache && cached && agent.state !== 'working') {
             const plan = cached.plan;
+            const mergedCommands = mergeExtractedCommands(plan.commands, fallbackCommands);
+            const planWithCommands: HumanActionPlan = {
+              ...plan,
+              commands: mergedCommands,
+            };
             const hasUnreportedBug = autoTest?.status === 'bug_found';
+            const isJudgedCompleted =
+              stopWhenCompleted &&
+              (plan.completed === true || (!plan.needsHumanAction && plan.kind === 'none')) &&
+              !plan.needsHumanAction;
+
+            // When judged completed and no bug was found, do NOTHING further (do not keep `?` lit even if Orca state is `waiting`)
+            if (isJudgedCompleted && !hasUnreportedBug) {
+              return {
+                ...agent,
+                needsAttention: false,
+                unread: false,
+                attentionReason: null,
+                humanAction: planWithCommands,
+                extractedQuestion: null,
+                commands: mergedCommands,
+                autoTest,
+              };
+            }
+
             const needsAttention =
               plan.needsHumanAction ||
               hasUnreportedBug ||
@@ -464,7 +496,8 @@ export class RealtimeHub {
                 : plan.needsHumanAction
                   ? plan.headline
                   : agent.attentionReason,
-              humanAction: plan,
+              humanAction: planWithCommands,
+              commands: mergedCommands,
               autoTest,
               extractedQuestion: plan.needsHumanAction
                 ? { summary: plan.summary, options: plan.options }
@@ -477,6 +510,7 @@ export class RealtimeHub {
           return {
             ...agent,
             needsAttention,
+            commands: fallbackCommands,
             autoTest,
           };
         });
@@ -528,6 +562,7 @@ export class RealtimeHub {
       .reverse()
       .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text);
     const fullHash = hashMessageText(lastAssistant?.text);
+    const extractedCmds = extractCommandsFromMessage(lastAssistant?.text);
     const autoTest =
       cachedTest &&
       (cachedTest.fullHash === fullHash ||
@@ -536,19 +571,61 @@ export class RealtimeHub {
         ? cachedTest.result
         : null;
     if (cached && cached.fullHash === fullHash) {
+      const mergedCommands = mergeExtractedCommands(cached.plan.commands, extractedCmds);
+      const planWithCommands: HumanActionPlan = {
+        ...cached.plan,
+        commands: mergedCommands,
+      };
       return {
         ...transcript,
-        humanAction: cached.plan,
+        humanAction: planWithCommands,
+        commands: mergedCommands,
         autoTest,
         extractedQuestion: cached.plan.needsHumanAction
           ? { summary: cached.plan.summary, options: cached.plan.options }
-          : transcript.extractedQuestion,
+          : null,
       };
     }
     if (transcript.state !== 'working' && lastAssistant?.text) {
       void this.scheduleHumanActionAnalysis(transcript.orcaSessionId);
     }
-    return { ...transcript, autoTest };
+    return { ...transcript, commands: extractedCmds, autoTest };
+  }
+
+  /**
+   * Execute a one-touch runnable command from an Orca session reply inside the session's
+   * local project/worktree directory on TUF01 Runner.
+   */
+  async runOrcaSessionCommand(
+    sessionId: string,
+    opts: { command: string; shell?: CommandShellKind; timeoutSeconds?: number },
+  ): Promise<CommandExecutionResult> {
+    const cleanId = sessionId.startsWith('orca_session_id:')
+      ? sessionId.slice('orca_session_id:'.length)
+      : sessionId;
+    const command = opts.command.trim();
+    if (!command) {
+      throw new Error('実行するコマンドが空です。');
+    }
+    if (command.length > 2000) {
+      throw new Error('コマンドが長すぎます（2000文字以内にしてください）。');
+    }
+
+    const loc = this.findAgentLocationInOverview(cleanId);
+    const settings = this.db.getSettings();
+    const cwd = loc?.worktree.path || loc?.project.path || settings.projectsRootDir;
+    const timeoutSeconds = Math.max(5, Math.min(300, Math.round(opts.timeoutSeconds ?? 90)));
+
+    return await this.callRunnerRpc<CommandExecutionResult>(
+      'project_run_command',
+      {
+        command,
+        cwd,
+        shell: opts.shell,
+        timeoutSeconds,
+      },
+      (timeoutSeconds + 15) * 1000,
+    );
   }
 
   async recallMemoryContext(query: string, limit?: number): Promise<string> {
@@ -690,8 +767,14 @@ export class RealtimeHub {
     this.orcaOverview = this.decorateOverviewWithHumanActions(this.orcaOverview);
     this.broadcastUi({ type: 'orca_overview', overview: this.orcaOverview });
 
+    // Stop completely when judged completed (do not auto-select or ping Orca)
+    const judgedCompleted =
+      settings.stopWhenCompleted !== false &&
+      (result.plan.completed === true || (!result.plan.needsHumanAction && result.plan.kind === 'none'));
+
     // Automatically select option via Mem0 when Orca asks a non-physical question
     if (
+      !judgedCompleted &&
       settings.autoSelectOptionsEnabled &&
       result.plan.needsHumanAction &&
       result.plan.options.length > 0 &&

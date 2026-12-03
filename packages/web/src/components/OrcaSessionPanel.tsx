@@ -16,17 +16,20 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type {
-  AutoTestResult,
-  InstalledAgentInfo,
-  OrcaAgentSummary,
-  OrcaProjectSummary,
-  OrcaSessionTranscript,
-  OrcaTranscriptEntry,
-  OrcaWorktreeSummary,
+import {
+  extractCommandsFromMessage,
+  mergeExtractedCommands,
+  type AutoTestResult,
+  type InstalledAgentInfo,
+  type OrcaAgentSummary,
+  type OrcaProjectSummary,
+  type OrcaSessionTranscript,
+  type OrcaTranscriptEntry,
+  type OrcaWorktreeSummary,
 } from '@tododone/shared';
 import { api } from '../api';
 import { formatRelativeTime } from '../statusMeta';
+import { CommandRunnerBlock } from './CommandRunnerBlock';
 import { MarkdownView } from './MarkdownView';
 
 interface OrcaSessionPanelProps {
@@ -499,6 +502,29 @@ export function OrcaSessionPanel({
                   </ul>
                 )}
               </div>
+            );
+          })()}
+
+          {(() => {
+            const lastAssistant = [...(transcript?.entries ?? [])]
+              .reverse()
+              .find((e) => e.kind === 'message' && e.role === 'assistant' && e.text)?.text;
+            const cmds = mergeExtractedCommands(
+              transcript?.commands ??
+                transcript?.humanAction?.commands ??
+                session?.commands ??
+                session?.humanAction?.commands,
+              extractCommandsFromMessage(lastAssistant ?? session?.lastAssistantMessage),
+            );
+            if (!activeSessionId || cmds.length === 0) return null;
+            return (
+              <CommandRunnerBlock
+                sessionId={activeSessionId}
+                commands={cmds}
+                runnerConnected={runnerConnected}
+                onSendResultToOrca={sendMessage}
+                onToast={onToast}
+              />
             );
           })()}
 

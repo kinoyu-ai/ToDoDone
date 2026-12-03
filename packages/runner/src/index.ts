@@ -13,6 +13,7 @@ import type {
 } from '@tododone/shared';
 import { checkGhReady } from './git.js';
 import { scanLocalConversations } from './distiller.js';
+import { runOneTouchCommand } from './exec.js';
 import {
   analyzeHumanActionWithLocalLlm,
   distillConversationsWithLocalLlm,
@@ -415,6 +416,22 @@ class ToDoDoneRunner {
             timeoutSeconds: timeoutSeconds ?? 120,
             worktreeId: worktreeId ?? null,
             onLog: (m) => console.log(`[auto-test] ${m}`),
+          });
+          break;
+        }
+        case 'project_run_command': {
+          const { command, cwd, shell, timeoutSeconds } = payload as {
+            command: string;
+            cwd: string;
+            shell?: import('@tododone/shared').CommandShellKind;
+            timeoutSeconds?: number;
+          };
+          console.log(`[one-touch-cmd] (${cwd}) ${command}`);
+          result = await runOneTouchCommand({
+            command,
+            cwd,
+            shell,
+            timeoutSeconds,
           });
           break;
         }

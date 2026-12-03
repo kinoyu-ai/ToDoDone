@@ -5,11 +5,13 @@ import {
   buildDistillConversationsUserPrompt,
   buildImprovementProposalsUserPrompt,
   buildSpecUserPrompt,
+  extractCommandsFromMessage,
   extractHumanActionHeuristic,
   extractJsonObject,
   extractProposalNoIssueReason,
   extractQuestionFromMessage,
   formatMem0ContextBlock,
+  isDangerousCommand,
   normalizeAutoOptionSelection,
   normalizeAutoTestEvaluation,
   normalizeAutoTestJudgment,
@@ -388,4 +390,81 @@ test('normalizeAutoOptionSelection enforces physical device_action safety guard'
     options: [{ id: 'opt-1', label: '案1' }],
   });
   assert.match(prompt, /改善案の選択肢自動決定/);
+});
+
+test('extractCommandsFromMessage extracts runnable commands and flags dangerous ones', () => {
+  const reply = [
+    '実装が完了しました。確認するには以下を実行してください:',
+    '```powershell',
+    '. .\\.tools\\env.ps1',
+    'cargo test -- --nocapture',
+    '```',
+    'また、`npm run build` や `git reset --hard HEAD` も利用できます。',
+    '```json',
+    '{ "ok": true }',
+    '```',
+    'プレースホルダ `git checkout <branch>` や `AppStore.swift` は無視されます。',
+  ].join('\n');
+
+  const cmds = extractCommandsFromMessage(reply);
+  assert.equal(cmds.length, 3);
+  assert.equal(cmds[0].command, '. .\\.tools\\env.ps1; cargo test -- --nocapture');
+  assert.equal(cmds[0].dangerous, false);
+  assert.equal(cmds[1].command, 'npm run build');
+  assert.equal(cmds[1].dangerous, false);
+  assert.equal(cmds[2].command, 'git reset --hard HEAD');
+  assert.equal(cmds[2].dangerous, true);
+  assert.equal(isDangerousCommand('rm -rf /tmp/foo'), true);
+  assert.equal(isDangerousCommand('npm test'), false);
+});
+
+test('completed judgment suppresses human action and auto-option replies (do nothing more)', () => {
+  const plan = normalizeHumanActionPlan(
+    {
+      completed: true,
+      needsHumanAction: false,
+      kind: 'none',
+      headline: '完了・対応不要',
+      summary: 'すべて完了しました。追加対応は不要です。',
+      options: [{ label: 'はい', value: 'はい' }],
+    },
+    'hash-done',
+    '完了しました。確認するなら `npm test` を実行できます。',
+  );
+  assert.equal(plan.completed, true);
+  assert.equal(plan.needsHumanAction, false);
+  assert.equal(plan.options.length, 0);
+  assert.equal(plan.commands?.length, 1);
+  assert.equal(plan.commands?.[0].command, 'npm test');
+
+  const heur = extractHumanActionHeuristic(
+    'すべてのセットアップが完了しており、現時点で追加の対応や操作は不要です。',
+    'hash-h',
+  );
+  assert.ok(heur);
+  assert.equal(heur.completed, true);
+  assert.equal(heur.needsHumanAction, false);
+
+  const autoSel = normalizeAutoOptionSelection(
+    {
+      canAutoSelect: true,
+      selectedIndex: 0,
+      confidence: 92,
+      reason: 'すでに完了しているため特になしを選択',
+      memoryBasis: ['完了時は余計な変更をしない'],
+    },
+    {
+      mode: 'orca_question',
+      projectName: 'ToDoDone',
+      headline: '追加の調整はありますか？',
+      contextSummary: '実装完了後の任意確認',
+      actionKind: 'question',
+      options: [
+        { label: '特になし・完了', detail: '追加の対応は不要です。このまま完了します。' },
+        { label: 'さらに機能追加', detail: '追加機能を作る' },
+      ],
+    },
+  );
+  assert.equal(autoSel.completedNoAction, true);
+  assert.equal(autoSel.canAutoSelect, false);
 });

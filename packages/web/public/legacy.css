@@ -2261,3 +2261,142 @@ html.theme-dark .auto-actions-row {
   margin-right: 8px;
   margin-bottom: 6px;
 }
+
+/* One-Touch Command Execution (iOS 9.3.5 compatible) */
+.cmd-box {
+  margin-top: 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #d5d9e0;
+  background-color: #ffffff;
+}
+
+html.theme-dark .cmd-box {
+  border-color: #2d3643;
+  background-color: #151921;
+}
+
+.cmd-head {
+  font-size: 12px;
+  font-weight: 700;
+  color: #374151;
+  margin-bottom: 8px;
+}
+
+html.theme-dark .cmd-head {
+  color: #cbd5e1;
+}
+
+.cmd-item {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px solid #e2e5ea;
+  background-color: #f4f5f7;
+}
+
+.cmd-item:last-child {
+  margin-bottom: 0;
+}
+
+html.theme-dark .cmd-item {
+  border-color: #27303d;
+  background-color: #1c222b;
+}
+
+.cmd-item-top {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+}
+
+.cmd-item-info {
+  -webkit-flex: 1;
+  flex: 1;
+  min-width: 0;
+  margin-right: 10px;
+}
+
+.cmd-item-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0b0d10;
+}
+
+html.theme-dark .cmd-item-label {
+  color: #f4f5f7;
+}
+
+.cmd-code {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #4b5563;
+  word-wrap: break-word;
+  word-break: break-all;
+}
+
+html.theme-dark .cmd-code {
+  color: #a3acb9;
+}
+
+.cmd-run-btn {
+  min-width: 68px;
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background-color: #0b0d10;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+html.theme-dark .cmd-run-btn {
+  background-color: #f4f5f7;
+  color: #0b0d10;
+}
+
+.cmd-run-btn:disabled {
+  opacity: 0.45;
+}
+
+.cmd-res-bar {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #d5d9e0;
+}
+
+html.theme-dark .cmd-res-bar {
+  border-top-color: #2d3643;
+}
+
+.cmd-out {
+  margin: 6px 0 0 0;
+  padding: 8px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 6px;
+  border: 1px solid #d5d9e0;
+  background-color: #ffffff;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #1f2937;
+}
+
+html.theme-dark .cmd-out {
+  border-color: #2d3643;
+  background-color: #0e1117;
+  color: #d1d5db;
+}

@@ -205,6 +205,26 @@ actor APIClient {
         )
     }
 
+    func runOrcaSessionCommand(
+        sessionId: String,
+        command: String,
+        shell: String? = nil,
+        timeoutSeconds: Int? = nil
+    ) async throws -> CommandExecutionResult {
+        struct RunCommandBody: Encodable {
+            let command: String
+            let shell: String?
+            let timeoutSeconds: Int?
+        }
+        let res: CommandExecutionEnvelope = try await request(
+            path: "/api/orca/sessions/\(encodeSegment(sessionId))/run-command",
+            method: "POST",
+            body: RunCommandBody(command: command, shell: shell, timeoutSeconds: timeoutSeconds),
+            timeout: 120
+        )
+        return res.result
+    }
+
     func dismissOrcaSession(sessionId: String) async throws -> OrcaOverview {
         let res: OkOverviewResponse = try await request(
             path: "/api/orca/sessions/\(encodeSegment(sessionId))/dismiss",

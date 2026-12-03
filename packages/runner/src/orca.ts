@@ -793,7 +793,10 @@ export async function getOrcaOverview(): Promise<OrcaOverview> {
         ? extractHumanActionHeuristic(params.lastAssistantMessage, hashMessageText(params.lastAssistantMessage))
         : null;
 
-    if (!needsAttention && heuristicAction?.needsHumanAction) {
+    if (heuristicAction?.completed && !heuristicAction.needsHumanAction && params.state !== 'blocked') {
+      needsAttention = false;
+      attentionReason = null;
+    } else if (!needsAttention && heuristicAction?.needsHumanAction) {
       needsAttention = true;
       attentionReason = heuristicAction.headline;
     }

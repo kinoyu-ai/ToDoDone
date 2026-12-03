@@ -367,6 +367,7 @@ struct AppSettings: Codable, Hashable, Sendable {
     var autoSelectOptionsEnabled: Bool
     var autoExecuteProposalsEnabled: Bool
     var autoProposeIntervalMinutes: Int
+    var stopWhenCompleted: Bool
 
     static let `default` = AppSettings(
         llmBaseUrl: "http://127.0.0.1:8083/v1",
@@ -394,7 +395,8 @@ struct AppSettings: Codable, Hashable, Sendable {
         proposeOnlyMajorIssues: true,
         autoSelectOptionsEnabled: true,
         autoExecuteProposalsEnabled: false,
-        autoProposeIntervalMinutes: 60
+        autoProposeIntervalMinutes: 60,
+        stopWhenCompleted: true
     )
 
     init(
@@ -423,7 +425,8 @@ struct AppSettings: Codable, Hashable, Sendable {
         proposeOnlyMajorIssues: Bool = true,
         autoSelectOptionsEnabled: Bool = true,
         autoExecuteProposalsEnabled: Bool = false,
-        autoProposeIntervalMinutes: Int = 60
+        autoProposeIntervalMinutes: Int = 60,
+        stopWhenCompleted: Bool = true
     ) {
         self.llmBaseUrl = llmBaseUrl
         self.llmApiKey = llmApiKey
@@ -451,6 +454,7 @@ struct AppSettings: Codable, Hashable, Sendable {
         self.autoSelectOptionsEnabled = autoSelectOptionsEnabled
         self.autoExecuteProposalsEnabled = autoExecuteProposalsEnabled
         self.autoProposeIntervalMinutes = autoProposeIntervalMinutes
+        self.stopWhenCompleted = stopWhenCompleted
     }
 
     init(from decoder: Decoder) throws {
@@ -482,6 +486,7 @@ struct AppSettings: Codable, Hashable, Sendable {
         autoSelectOptionsEnabled = (try? c.decode(Bool.self, forKey: .autoSelectOptionsEnabled)) ?? d.autoSelectOptionsEnabled
         autoExecuteProposalsEnabled = (try? c.decode(Bool.self, forKey: .autoExecuteProposalsEnabled)) ?? d.autoExecuteProposalsEnabled
         autoProposeIntervalMinutes = (try? c.decode(Int.self, forKey: .autoProposeIntervalMinutes)) ?? d.autoProposeIntervalMinutes
+        stopWhenCompleted = (try? c.decode(Bool.self, forKey: .stopWhenCompleted)) ?? d.stopWhenCompleted
     }
 }
 
@@ -606,12 +611,41 @@ struct HumanActionStep: Codable, Hashable, Sendable, Identifiable {
     let instruction: String
 }
 
+struct ExtractedCommand: Codable, Hashable, Sendable, Identifiable {
+    let id: String
+    let label: String
+    let command: String
+    let shell: String?
+    let dangerous: Bool?
+    let description: String?
+}
+
+struct CommandExecutionResult: Codable, Hashable, Sendable {
+    let command: String
+    let cwd: String
+    let shell: String
+    let exitCode: Int?
+    let passed: Bool
+    let timedOut: Bool
+    let durationMs: Double
+    let stdout: String
+    let stderr: String
+    let executedAt: String
+}
+
+struct CommandExecutionEnvelope: Codable, Sendable {
+    let ok: Bool
+    let result: CommandExecutionResult
+}
+
 struct HumanActionPlan: Codable, Hashable, Sendable {
     let needsHumanAction: Bool
+    let completed: Bool?
     let kind: HumanActionKind
     let headline: String
     let summary: String
     let steps: [HumanActionStep]
+    let commands: [ExtractedCommand]?
     let options: [ExtractedQuestionOption]
     let source: String
     let model: String?
@@ -676,6 +710,7 @@ struct OrcaAgentSummary: Codable, Hashable, Sendable, Identifiable {
     let extractedQuestion: ExtractedQuestion?
     let humanAction: HumanActionPlan?
     let autoTest: AutoTestResult?
+    let commands: [ExtractedCommand]?
     let unread: Bool
     let updatedAt: Double // epoch ms
 }
@@ -764,6 +799,7 @@ struct OrcaSessionTranscript: Codable, Hashable, Sendable {
     let extractedQuestion: ExtractedQuestion?
     let humanAction: HumanActionPlan?
     let autoTest: AutoTestResult?
+    let commands: [ExtractedCommand]?
     let entries: [OrcaTranscriptEntry]
     let limited: Bool
     let updatedAt: Double?
@@ -965,6 +1001,7 @@ struct AutoDecisionRecord: Codable, Hashable, Sendable, Identifiable {
 
     var statusLabel: String {
         switch status {
+        case "completed_no_action": return "完了判断 · 何もしない"
         case "auto_sent": return "自動選択 · Orca送信済"
         case "skipped_unsafe": return "手動操作が必要"
         case "failed": return "送信エラー"

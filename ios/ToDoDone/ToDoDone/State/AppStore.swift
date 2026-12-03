@@ -370,6 +370,34 @@ final class AppStore {
         }
     }
 
+    func runSessionCommand(
+        sessionId: String,
+        command: String,
+        shell: String? = nil
+    ) async -> CommandExecutionResult? {
+        do {
+            let result = try await api.runOrcaSessionCommand(
+                sessionId: sessionId,
+                command: command,
+                shell: shell
+            )
+            if result.passed {
+                Haptics.success()
+                let secs = String(format: "%.1f", result.durationMs / 1000.0)
+                showToast("コマンド実行成功 (\(secs)s)", kind: .success)
+            } else {
+                Haptics.warning()
+                let codeStr = result.timedOut ? "timeout" : (result.exitCode.map(String.init) ?? "err")
+                showToast("コマンド失敗 (\(codeStr))", kind: .error)
+            }
+            return result
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, kind: .error)
+            return nil
+        }
+    }
+
     func launchOrcaSession(worktreeId: String, agent: String, prompt: String) async throws -> OrcaLaunchInfo {
         let info = try await api.launchOrcaSession(worktreeId: worktreeId, agent: agent, prompt: prompt)
         Haptics.success()

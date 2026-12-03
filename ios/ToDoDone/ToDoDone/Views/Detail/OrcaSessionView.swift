@@ -62,6 +62,26 @@ struct OrcaSessionView: View {
         project?.name ?? transcript?.repo ?? "Orca"
     }
 
+    private var sessionCommands: [ExtractedCommand] {
+        let lists: [[ExtractedCommand]] = [
+            transcript?.commands ?? [],
+            transcript?.humanAction?.commands ?? [],
+            currentAgent?.commands ?? [],
+            currentAgent?.humanAction?.commands ?? [],
+        ]
+        var seen = Set<String>()
+        var out: [ExtractedCommand] = []
+        for list in lists {
+            for cmd in list {
+                let key = cmd.command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if key.isEmpty || seen.contains(key) { continue }
+                seen.insert(key)
+                out.append(cmd)
+            }
+        }
+        return out
+    }
+
     private enum ChatBlock: Identifiable {
         case message(id: String, role: String, text: String)
         case tools(id: String, tools: [(name: String, state: String)])
@@ -166,6 +186,15 @@ struct OrcaSessionView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     // Compact status & auto-test strip
                     sessionHeaderBar(sessionId: sessionId)
+
+                    if !sessionCommands.isEmpty {
+                        CommandRunnerCard(
+                            sessionId: sessionId,
+                            commands: sessionCommands
+                        ) { formattedResult in
+                            await sendDirectMessage(sessionId: sessionId, text: formattedResult)
+                        }
+                    }
 
                     if isLoading && blocks.isEmpty {
                         ProgressView("会話履歴を読み込み中…")
@@ -459,12 +488,18 @@ struct OrcaSessionView: View {
     private func sendReply(sessionId: String) async {
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return }
+        await sendDirectMessage(sessionId: sessionId, text: trimmed, clearComposer: true)
+    }
+
+    private func sendDirectMessage(sessionId: String, text: String, clearComposer: Bool = false) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSending else { return }
         isSending = true
         defer { isSending = false }
         let target = transcript?.replyTarget ?? currentAgent?.replyTarget ?? "orca_session_id:\(sessionId)"
         do {
             try await store.replyOrcaSession(sessionId: sessionId, message: trimmed, target: target, projectName: projectDisplayName)
-            replyText = ""
+            if clearComposer { replyText = "" }
             try? await Task.sleep(nanoseconds: 800_000_000)
             await fetchTranscript(silent: true)
         } catch {

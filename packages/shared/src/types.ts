@@ -198,6 +198,7 @@ export interface AppSettings {
   autoSelectOptionsEnabled: boolean;
   autoExecuteProposalsEnabled: boolean;
   autoProposeIntervalMinutes: number;
+  stopWhenCompleted: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -227,6 +228,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSelectOptionsEnabled: true,
   autoExecuteProposalsEnabled: false,
   autoProposeIntervalMinutes: 60,
+  stopWhenCompleted: true,
 };
 
 export interface Mem0MemoryItem {
@@ -306,12 +308,38 @@ export interface HumanActionStep {
   instruction: string;
 }
 
+export type CommandShellKind = 'powershell' | 'bash' | 'cmd' | 'sh';
+
+export interface ExtractedCommand {
+  id: string;
+  label: string;
+  command: string;
+  shell?: CommandShellKind;
+  dangerous?: boolean;
+  description?: string | null;
+}
+
+export interface CommandExecutionResult {
+  command: string;
+  cwd: string;
+  shell: 'powershell' | 'cmd' | 'sh';
+  exitCode: number | null;
+  passed: boolean;
+  timedOut: boolean;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  executedAt: string;
+}
+
 export interface HumanActionPlan {
   needsHumanAction: boolean;
+  completed?: boolean;
   kind: HumanActionKind;
   headline: string;
   summary: string;
   steps: HumanActionStep[];
+  commands?: ExtractedCommand[];
   options: ExtractedQuestionOption[];
   source: 'llm' | 'heuristic';
   model?: string;
@@ -388,6 +416,7 @@ export interface OrcaAgentSummary {
   extractedQuestion?: ExtractedQuestion | null;
   humanAction?: HumanActionPlan | null;
   autoTest?: AutoTestResult | null;
+  commands?: ExtractedCommand[];
   unread: boolean;
   updatedAt: number;
 }
@@ -464,6 +493,7 @@ export interface OrcaSessionTranscript {
   extractedQuestion?: ExtractedQuestion | null;
   humanAction?: HumanActionPlan | null;
   autoTest?: AutoTestResult | null;
+  commands?: ExtractedCommand[];
   entries: OrcaTranscriptEntry[];
   limited: boolean;
   updatedAt: number | null;
@@ -630,7 +660,12 @@ export interface ImprovementProposal {
   updatedAt: string;
 }
 
-export type AutoDecisionStatus = 'auto_sent' | 'suggested' | 'skipped_unsafe' | 'failed';
+export type AutoDecisionStatus =
+  | 'auto_sent'
+  | 'suggested'
+  | 'skipped_unsafe'
+  | 'completed_no_action'
+  | 'failed';
 
 export interface AutoDecisionRecord {
   id: string;
@@ -657,6 +692,7 @@ export interface AutoDecisionRecord {
 
 export interface AutoOptionSelectionResult {
   canAutoSelect: boolean;
+  completedNoAction?: boolean;
   selectedIndex: number;
   selectedOptionId?: string | null;
   reason: string;
@@ -718,6 +754,7 @@ export type RunnerRpcMethod =
   | 'conversations_scan'
   | 'project_inspect_testability'
   | 'project_run_verification'
+  | 'project_run_command'
   | 'orca_refresh'
   | 'orca_overview'
   | 'orca_read_session'

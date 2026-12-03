@@ -726,7 +726,7 @@ export function createAppServer(options: ServerOptions = {}) {
       }
 
       const orcaSessionMatch = pathname.match(
-        /^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss|autotest|auto-select))?$/,
+        /^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss|autotest|auto-select|run-command))?$/,
       );
       if (orcaSessionMatch) {
         const sessionId = decodeURIComponent(orcaSessionMatch[1]);
@@ -771,6 +771,26 @@ export function createAppServer(options: ServerOptions = {}) {
             allowAutoReport: body.allowAutoReport !== false,
           });
           sendJson(res, 200, { autoTest, overview: hub.getOrcaOverview() });
+          return;
+        }
+
+        if (action === 'run-command' && method === 'POST') {
+          const body = await readJsonBody<{
+            command?: string;
+            shell?: import('@tododone/shared').CommandShellKind;
+            timeoutSeconds?: number;
+          }>(req);
+          const command = body.command?.trim() ?? '';
+          if (!command) {
+            sendJson(res, 400, { error: '実行するコマンドを指定してください。' });
+            return;
+          }
+          const result = await hub.runOrcaSessionCommand(sessionId, {
+            command,
+            shell: body.shell,
+            timeoutSeconds: body.timeoutSeconds,
+          });
+          sendJson(res, 200, { ok: result.passed, result });
           return;
         }
 

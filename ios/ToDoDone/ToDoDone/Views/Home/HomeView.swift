@@ -533,6 +533,7 @@ struct HomeView: View {
             initialQuestion: row.agent?.extractedQuestion,
             initialAction: row.agent?.humanAction,
             initialAutoTest: row.agent?.autoTest,
+            initialCommands: row.agent?.commands ?? row.agent?.humanAction?.commands ?? [],
             fallbackMessage: row.agent?.lastAssistantMessage ?? row.task?.lastError
         )
     }

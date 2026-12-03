@@ -12,14 +12,17 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type {
-  AutoTestResult,
-  ExtractedQuestion,
-  HumanActionKind,
-  HumanActionPlan,
-  OrcaSessionTranscript,
+import {
+  extractCommandsFromMessage,
+  mergeExtractedCommands,
+  type AutoTestResult,
+  type ExtractedQuestion,
+  type HumanActionKind,
+  type HumanActionPlan,
+  type OrcaSessionTranscript,
 } from '@tododone/shared';
 import { api } from '../api';
+import { CommandRunnerBlock } from './CommandRunnerBlock';
 
 interface QuestionDrawerProps {
   sessionId: string;
@@ -115,6 +118,10 @@ export function QuestionDrawer({
   const actionKind: HumanActionKind = actionPlan?.kind ?? 'question';
   const isDeviceAction = actionKind === 'device_action';
   const steps = actionPlan?.steps ?? [];
+  const runnableCommands = mergeExtractedCommands(
+    actionPlan?.commands ?? transcript?.commands,
+    extractCommandsFromMessage(lastAssistantText),
+  );
 
   const headline = actionPlan?.headline || `${projectName} からの確認`;
   const summary =
@@ -366,6 +373,17 @@ export function QuestionDrawer({
           <span className="font-semibold text-[var(--ink)]">自動テスト: 未実行</span>
           <span className="ml-2">下の「自動テスト」ボタンから今すぐ実行できます。</span>
         </div>
+      )}
+
+      {/* One-Touch Runnable Commands found in reply */}
+      {runnableCommands.length > 0 && (
+        <CommandRunnerBlock
+          sessionId={sessionId}
+          commands={runnableCommands}
+          runnerConnected={runnerConnected}
+          onSendResultToOrca={sendAnswer}
+          onToast={onToast}
+        />
       )}
 
       {/* Physical / PC / Device Steps Checklist (when human action involves operating a PC or device) */}

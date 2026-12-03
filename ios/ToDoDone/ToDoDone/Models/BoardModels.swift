@@ -242,8 +242,13 @@ enum BoardAssembler {
                     let isTesting = at?.status == .judging || at?.status == .running
                     let hasBug = at?.status == .bugFound
                     let isTestPassed = at?.status == .passed
+                    let isJudgedCompleted =
+                        settings.stopWhenCompleted &&
+                        (agent.humanAction?.completed == true) &&
+                        agent.humanAction?.needsHumanAction != true &&
+                        !hasBug
                     let isLive = agent.state == "working" || isTesting
-                    let hasQuestion = agent.needsAttention || hasBug
+                    let hasQuestion = isJudgedCompleted ? false : (agent.needsAttention || hasBug)
                     if isLive || hasQuestion || isTestPassed {
                         surfacedSessionIds.insert(agent.orcaSessionId)
                         rows.append(BoardRowItem(

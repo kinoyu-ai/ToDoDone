@@ -419,7 +419,7 @@ struct ImprovementsTabView: View {
     private func autoDecisionRow(_ dec: AutoDecisionRecord) -> some View {
         let tone: StatusTone = {
             switch dec.status {
-            case "auto_sent": return .done
+            case "auto_sent", "completed_no_action": return .done
             case "skipped_unsafe": return .alert
             case "failed": return .danger
             default: return .live

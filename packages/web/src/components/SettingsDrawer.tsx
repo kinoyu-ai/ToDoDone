@@ -489,6 +489,15 @@ export function SettingsDrawer({
                   />
                   <span>改善案および Orca 質問の選択肢を Mem0 で自動選択する</span>
                 </label>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.stopWhenCompleted !== false}
+                    onChange={(e) => update('stopWhenCompleted', e.target.checked)}
+                    className="h-4 w-4 accent-[var(--ink)]"
+                  />
+                  <span>完了と判断したらそれ以上なにもしない（Orca への追加送信・要対応表示を停止）</span>
+                </label>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-2)]">
                   <input
                     type="checkbox"

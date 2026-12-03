@@ -612,6 +612,7 @@ export function AutonomyPanel({
         ) : (
           autonomy.autoDecisions.map((dec) => {
             const isSent = dec.status === 'auto_sent';
+            const isCompletedStop = dec.status === 'completed_no_action';
             const isUnsafe = dec.status === 'skipped_unsafe';
             const isBusy = busyDecisionId === dec.id;
 
@@ -628,7 +629,7 @@ export function AutonomyPanel({
                     <span
                       className="font-mono-data rounded border px-2 py-0.5 text-[11px] font-semibold"
                       style={
-                        isSent
+                        isSent || isCompletedStop
                           ? {
                               backgroundColor: 'var(--done-bg)',
                               color: 'var(--done)',
@@ -647,13 +648,15 @@ export function AutonomyPanel({
                               }
                       }
                     >
-                      {isSent
-                        ? '自動選択 · Orca送信済'
-                        : isUnsafe
-                          ? '手動操作が必要（送信保留）'
-                          : dec.status === 'failed'
-                            ? '送信エラー'
-                            : 'Mem0 自動選択候補'}
+                      {isCompletedStop
+                        ? '完了判断 · 何もしない'
+                        : isSent
+                          ? '自動選択 · Orca送信済'
+                          : isUnsafe
+                            ? '手動操作が必要（送信保留）'
+                            : dec.status === 'failed'
+                              ? '送信エラー'
+                              : 'Mem0 自動選択候補'}
                     </span>
                     <span className="font-mono-data tabular-nums text-[11px] text-[var(--ink-3)]">
                       確信度 {dec.confidence}%

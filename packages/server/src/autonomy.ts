@@ -112,6 +112,7 @@ function detectActiveMajorIssueSignals(
           });
         } else if (
           ag.needsAttention &&
+          ag.humanAction?.completed !== true &&
           ag.humanAction?.kind !== 'device_action' &&
           MAJOR_ISSUE_SIGNAL_RE.test(
             [ag.attentionReason, ag.humanAction?.headline, ag.humanAction?.summary]
@@ -1135,6 +1136,11 @@ export class AutonomyEngine {
     }
 
     const settings = this.host.db.getSettings();
+    const stopWhenCompleted = settings.stopWhenCompleted !== false;
+    if (stopWhenCompleted && plan.completed === true && !params.forceSend) {
+      this.host.dismissOrcaSessionQuestion(sessionId);
+      return null;
+    }
     if (!params.forceSend && !settings.autoSelectOptionsEnabled) {
       return null;
     }
@@ -1173,19 +1179,28 @@ export class AutonomyEngine {
       });
 
       const chosenOpt = plan.options[selection.selectedIndex] ?? plan.options[0];
+      const shouldStopCompleted =
+        stopWhenCompleted && Boolean(selection.completedNoAction) && !params.forceSend;
+
       const shouldSend =
+        !shouldStopCompleted &&
         selection.canAutoSelect &&
         params.canReply &&
         Boolean(params.replyTarget) &&
         (Boolean(params.forceSend) || (params.isFreshReply && selection.confidence >= 65));
 
-      let status: AutoDecisionRecord['status'] = selection.canAutoSelect
-        ? 'suggested'
-        : 'skipped_unsafe';
+      let status: AutoDecisionRecord['status'] = shouldStopCompleted
+        ? 'completed_no_action'
+        : selection.canAutoSelect
+          ? 'suggested'
+          : 'skipped_unsafe';
       let sentToOrca = false;
       let sendError: string | null = selection.safetyNote ?? null;
 
-      if (shouldSend && chosenOpt && params.replyTarget) {
+      if (shouldStopCompleted) {
+        // Judged complete: do NOT wake Orca or send any reply; quietly clear `?`
+        this.host.dismissOrcaSessionQuestion(sessionId);
+      } else if (shouldSend && chosenOpt && params.replyTarget) {
         const replyBody = [
           chosenOpt.value,
           '',

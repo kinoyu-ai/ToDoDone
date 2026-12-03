@@ -3,6 +3,8 @@ import type {
   AutoDecisionRecord,
   AutonomyOverview,
   AutoTestResult,
+  CommandExecutionResult,
+  CommandShellKind,
   CreateTaskInput,
   DistillationStatus,
   HumanActionPlan,
@@ -123,6 +125,17 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ allowAutoReport }),
+      },
+    ),
+  runOrcaSessionCommand: (
+    sessionId: string,
+    input: { command: string; shell?: CommandShellKind; timeoutSeconds?: number },
+  ) =>
+    request<{ ok: boolean; result: CommandExecutionResult }>(
+      `/api/orca/sessions/${encodeURIComponent(sessionId)}/run-command`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
       },
     ),
   dismissOrcaSession: (sessionId: string) =>

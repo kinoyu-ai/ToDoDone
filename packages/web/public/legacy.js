@@ -65,6 +65,8 @@
     transcriptLoading: {},
     analyzingSession: {},
     testingSession: {},
+    runningCmdKey: null,
+    cmdResults: {},
     checkedSteps: {},
     replyDrafts: {},
     sendingKey: null,
@@ -1037,6 +1039,85 @@
     return h.join('');
   }
 
+  function renderCommandsBoxHtml(sessionId, commands) {
+    if (!sessionId || !commands || commands.length === 0) return '';
+    var h = [];
+    h.push('<div class="cmd-box">');
+    h.push('<div class="cmd-head">回答内のコマンド（ワンタッチ実行）</div>');
+    for (var ci = 0; ci < commands.length; ci++) {
+      var cmd = commands[ci];
+      var cKey = sessionId + ':' + cmd.id;
+      var isRunning = state.runningCmdKey === cKey;
+      var res = state.cmdResults[cKey] || null;
+      var dis = Boolean(state.runningCmdKey) || !state.runner.connected ? ' disabled="disabled"' : '';
+      h.push('<div class="cmd-item">');
+      h.push('<div class="cmd-item-top">');
+      h.push('<div class="cmd-item-info">');
+      h.push(
+        '<div class="cmd-item-label">' +
+          escapeHtml(cmd.label || 'コマンド実行') +
+          (cmd.dangerous ? ' <span class="action-chip is-bug mono">注意</span>' : '') +
+          (res
+            ? ' <span class="action-chip ' +
+              (res.passed ? 'is-pass' : 'is-bug') +
+              ' mono">' +
+              (res.passed ? 'PASS' : 'FAIL') +
+              '</span>'
+            : '') +
+          '</div>'
+      );
+      h.push('<div class="cmd-code mono">' + escapeHtml(cmd.command) + '</div>');
+      h.push('</div>');
+      h.push(
+        '<button type="button" class="cmd-run-btn" data-action="run-cmd" data-session-id="' +
+          escapeHtml(sessionId) +
+          '" data-cmd-id="' +
+          escapeHtml(cmd.id) +
+          '" data-command="' +
+          escapeHtml(cmd.command) +
+          '" data-shell="' +
+          escapeHtml(cmd.shell || '') +
+          '" data-dangerous="' +
+          (cmd.dangerous ? '1' : '0') +
+          '"' +
+          dis +
+          '>' +
+          (isRunning ? '実行中...' : '実行') +
+          '</button>'
+      );
+      h.push('</div>');
+      if (res) {
+        var outText = '';
+        if (res.stdout && trimStr(res.stdout)) outText += trimStr(res.stdout);
+        if (res.stderr && trimStr(res.stderr)) {
+          outText += (outText ? '\n' : '') + trimStr(res.stderr);
+        }
+        h.push('<div class="cmd-res-bar">');
+        h.push(
+          '<span class="mono" style="font-size:11px;opacity:0.75;">exit: ' +
+            (res.timedOut ? 'timeout' : String(res.exitCode)) +
+            ' (' +
+            Math.round((res.durationMs || 0) / 100) / 10 +
+            's)</span>'
+        );
+        h.push(
+          '<button type="button" class="action-btn" style="height:30px;padding:0 10px;font-size:11.5px;" data-action="send-cmd-result" data-session-id="' +
+            escapeHtml(sessionId) +
+            '" data-cmd-key="' +
+            escapeHtml(cKey) +
+            '">結果をOrcaへ送る</button>'
+        );
+        h.push('</div>');
+        if (outText) {
+          h.push('<pre class="cmd-out mono">' + escapeHtml(outText.slice(0, 2400)) + '</pre>');
+        }
+      }
+      h.push('</div>');
+    }
+    h.push('</div>');
+    return h.join('');
+  }
+
   // --- Render Board ---
   function renderQuestionDrawerHtml(row) {
     var sessionId = row.questionSessionId;
@@ -1141,6 +1222,15 @@
       (cached && cached.autoTest) || (row.agent && row.agent.autoTest) || null;
     if (sessionId) {
       html.push(renderAutoTestBoxHtml(drawerAutoTest));
+    }
+
+    var drawerCmds =
+      (actionPlan && actionPlan.commands && actionPlan.commands.length > 0 && actionPlan.commands) ||
+      (cached && cached.commands && cached.commands.length > 0 && cached.commands) ||
+      (row.agent && row.agent.commands) ||
+      [];
+    if (sessionId && drawerCmds.length > 0) {
+      html.push(renderCommandsBoxHtml(sessionId, drawerCmds));
     }
 
     if (steps.length > 0) {
@@ -2002,19 +2092,21 @@
       for (i = 0; i < decs.length; i++) {
         var dec = decs[i];
         var dCls =
-          dec.status === 'auto_sent'
+          dec.status === 'auto_sent' || dec.status === 'completed_no_action'
             ? 'auto-badge is-selected'
             : dec.status === 'skipped_unsafe'
               ? 'auto-badge is-warn'
               : 'auto-badge is-live';
         var dLabel =
-          dec.status === 'auto_sent'
-            ? '自動選択 · Orca送信済'
-            : dec.status === 'skipped_unsafe'
-              ? '手動操作が必要（保留）'
-              : dec.status === 'failed'
-                ? '送信エラー'
-                : 'Mem0 自動選択候補';
+          dec.status === 'completed_no_action'
+            ? '完了判断 · 何もしない'
+            : dec.status === 'auto_sent'
+              ? '自動選択 · Orca送信済'
+              : dec.status === 'skipped_unsafe'
+                ? '手動操作が必要（保留）'
+                : dec.status === 'failed'
+                  ? '送信エラー'
+                  : 'Mem0 自動選択候補';
         html.push('<div class="auto-panel-card">');
         html.push('<div>');
         html.push('<span class="auto-badge mono">' + escapeHtml(dec.projectName) + '</span>');
@@ -2204,6 +2296,15 @@
       );
       html.push('</div>');
       html.push(renderAutoTestBoxHtml(modalAutoTest));
+
+      var modalCmds =
+        (tr && tr.commands && tr.commands.length > 0 && tr.commands) ||
+        (tr && tr.humanAction && tr.humanAction.commands && tr.humanAction.commands.length > 0 && tr.humanAction.commands) ||
+        (modalAgentHit && modalAgentHit.agent && modalAgentHit.agent.commands) ||
+        [];
+      if (modalCmds.length > 0) {
+        html.push(renderCommandsBoxHtml(sid, modalCmds));
+      }
 
       html.push('<div class="detail-section">');
       html.push('<div class="detail-label">返信・追加指示を送る</div>');
@@ -2492,6 +2593,13 @@
         '<input type="checkbox" data-set-check="autoSelectOptionsEnabled"' +
           (sd.autoSelectOptionsEnabled !== false ? ' checked="checked"' : '') +
           ' />改善案・Orca質問の選択肢を Mem0 で自動選択する'
+      );
+      html.push('</label>');
+      html.push('<label class="form-check-row">');
+      html.push(
+        '<input type="checkbox" data-set-check="stopWhenCompleted"' +
+          (sd.stopWhenCompleted !== false ? ' checked="checked"' : '') +
+          ' />完了と判断したらそれ以上なにもしない'
       );
       html.push('</label>');
       html.push('<label class="form-check-row">');
@@ -3088,7 +3196,8 @@
         autoProposeEnabled: s.autoProposeEnabled !== false,
         proposeOnlyMajorIssues: s.proposeOnlyMajorIssues !== false,
         autoSelectOptionsEnabled: s.autoSelectOptionsEnabled !== false,
-        autoExecuteProposalsEnabled: Boolean(s.autoExecuteProposalsEnabled)
+        autoExecuteProposalsEnabled: Boolean(s.autoExecuteProposalsEnabled),
+        stopWhenCompleted: s.stopWhenCompleted !== false
       };
       state.settingsTestResult = null;
       state.modal = { kind: 'settings' };
@@ -3320,6 +3429,67 @@
               showToast('ローカルLLMで必要なアクションを整理しました', false);
             }
             renderBoard(true);
+          }
+        );
+      } else if (action === 'run-cmd') {
+        var cSid = btn.getAttribute('data-session-id');
+        var cId = btn.getAttribute('data-cmd-id');
+        var cCmd = btn.getAttribute('data-command');
+        var cShell = btn.getAttribute('data-shell') || undefined;
+        var cDanger = btn.getAttribute('data-dangerous') === '1';
+        if (!cSid || !cCmd || state.runningCmdKey) return;
+        if (cDanger && !window.confirm('注意が必要なコマンドです。実行しますか？\n\n' + cCmd)) {
+          return;
+        }
+        var cKey = cSid + ':' + cId;
+        state.runningCmdKey = cKey;
+        renderAll(true);
+        apiRequest(
+          'POST',
+          '/api/orca/sessions/' + encodeURIComponent(cSid) + '/run-command',
+          { command: cCmd, shell: cShell },
+          function (err, res) {
+            state.runningCmdKey = null;
+            if (err) {
+              showToast(err.message, true);
+            } else if (res && res.result) {
+              state.cmdResults[cKey] = res.result;
+              showToast(
+                res.result.passed ? 'コマンド実行成功' : 'コマンド失敗 (exit ' + res.result.exitCode + ')',
+                !res.result.passed
+              );
+            }
+            renderAll(true);
+          }
+        );
+      } else if (action === 'send-cmd-result') {
+        var rSid = btn.getAttribute('data-session-id');
+        var rKey = btn.getAttribute('data-cmd-key');
+        var rRes = rKey ? state.cmdResults[rKey] : null;
+        if (!rSid || !rRes) return;
+        var outParts = [];
+        if (rRes.stdout && trimStr(rRes.stdout)) outParts.push(trimStr(rRes.stdout));
+        if (rRes.stderr && trimStr(rRes.stderr)) outParts.push(trimStr(rRes.stderr));
+        var outBody = outParts.join('\n').slice(0, 2200);
+        var msgText =
+          '回答内のコマンドをワンタッチ実行しました。\n' +
+          'コマンド: `' +
+          rRes.command +
+          '`\n' +
+          '結果: ' +
+          (rRes.passed ? '成功 (exit 0)' : '失敗 (exit ' + rRes.exitCode + ')') +
+          (outBody ? '\n```\n' + outBody + '\n```' : '');
+        apiRequest(
+          'POST',
+          '/api/orca/sessions/' + encodeURIComponent(rSid) + '/reply',
+          { message: msgText, subject: 'コマンド実行結果' },
+          function (err) {
+            if (err) {
+              showToast(err.message, true);
+            } else {
+              showToast('実行結果をOrcaへ送信しました', false);
+              setTimeout(refreshOrca, 1000);
+            }
           }
         );
       } else if (action === 'dismiss-question') {
