@@ -1,21 +1,20 @@
 import SwiftUI
 
-/// Scannable iPhone row cell for both `todoo` memos and live Orca sessions.
-/// Glanceable in < 1 second: status glyph on left, memo/headline, 2-line preview, compact metadata pills.
+/// Clean Apple Reminders / Mail-inspired list row for `todoo` memos and Orca sessions.
+/// Quiet visual hierarchy: circular status glyph on left, crisp title + subtle metadata line,
+/// zero pill spam.
 struct BoardRowView: View {
     let row: BoardRowItem
     let isTesting: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             RowStatusGlyph(kind: glyphKind)
-                .padding(.top, 2)
 
-            VStack(alignment: .leading, spacing: 5) {
-                // Title & relative time
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(row.displayTitle)
-                        .font(.body.weight(row.hasQuestion ? .semibold : .medium))
+                        .font(.body.weight(row.hasQuestion ? .semibold : .regular))
                         .foregroundStyle(.primary)
                         .lineLimit(2)
 
@@ -23,43 +22,48 @@ struct BoardRowView: View {
 
                     if !relativeTime.isEmpty {
                         Text(relativeTime)
-                            .font(.caption2.monospacedDigit())
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.tertiary)
                     }
                 }
 
-                // Short preview line (question summary, test result, or memo detail)
                 if let preview = row.previewSubtitle, !preview.isEmpty {
                     Text(preview)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                 }
 
-                // Metadata pills row
                 HStack(spacing: 6) {
                     if let projectLabel = row.projectLabel, !projectLabel.isEmpty {
-                        ProjectTag(name: projectLabel)
+                        Text(projectLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
 
-                    if let primaryBadge {
-                        StatusPill(
-                            text: primaryBadge.label,
-                            tone: primaryBadge.tone,
-                            monospaced: primaryBadge.mono,
-                            showPulse: primaryBadge.pulse
-                        )
+                    if let statusText = primaryStatusText {
+                        if row.projectLabel != nil {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(statusText.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(statusText.color)
+                            .lineLimit(1)
                     }
 
-                    if let testBadge {
-                        StatusPill(
-                            text: testBadge.label,
-                            tone: testBadge.tone,
-                            showPulse: isTesting || row.agent?.autoTest?.status == .running || row.agent?.autoTest?.status == .judging
-                        )
+                    if let testText = testStatusText {
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                        Text(testText.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(testText.color)
+                            .lineLimit(1)
                     }
                 }
-                .padding(.top, 1)
             }
         }
         .padding(.vertical, 4)
@@ -87,46 +91,58 @@ struct BoardRowView: View {
         return ""
     }
 
-    private var primaryBadge: (label: String, tone: StatusTone, mono: Bool, pulse: Bool)? {
+    private var primaryStatusText: (label: String, color: Color)? {
         if row.hasQuestion {
             if let kind = row.agent?.humanAction?.kind, kind != .none {
-                return (kind.label, .alert, false, false)
+                return (kind.label, AppTheme.alert)
             }
             if row.task?.status == .needsReview {
-                return ("確認待ち", .alert, false, false)
+                return ("確認待ち", AppTheme.alert)
             }
-            return ("要回答", .alert, false, false)
+            return ("要回答", AppTheme.alert)
         }
         if let task = row.task {
             let meta = StatusMeta.display(for: task.status)
             if task.status == .done {
-                return ("完了", .done, false, false)
+                return ("完了", AppTheme.done)
             }
             if task.status == .draft || task.status == .memoOnly {
                 if task.detectAfter != nil && task.autoWatch {
-                    return ("まもなく開始", .live, false, true)
+                    return ("まもなく開始", AppTheme.live)
                 }
                 return nil
             }
-            return (meta.label, meta.tone, false, meta.active)
+            return (meta.label, toneColor(meta.tone))
         }
         if let agent = row.agent, agent.state == "working" {
-            return ("稼働中", .live, false, true)
+            return ("稼働中", AppTheme.live)
         }
         return nil
     }
 
-    private var testBadge: (label: String, tone: StatusTone)? {
+    private var testStatusText: (label: String, color: Color)? {
         if isTesting {
-            return ("テスト中…", .live)
+            return ("テスト中…", AppTheme.live)
         }
         guard let at = row.agent?.autoTest else { return nil }
-        // Only show meaningful test badges on Home rows to keep visual noise minimal
         switch at.status {
         case .passed, .bugFound, .running, .judging, .error:
-            return StatusMeta.autoTestBadge(at, agentState: row.agent?.state)
+            if let badge = StatusMeta.autoTestBadge(at, agentState: row.agent?.state) {
+                return (badge.label, toneColor(badge.tone))
+            }
+            return nil
         default:
             return nil
+        }
+    }
+
+    private func toneColor(_ tone: StatusTone) -> Color {
+        switch tone {
+        case .alert: return AppTheme.alert
+        case .live: return AppTheme.live
+        case .done: return AppTheme.done
+        case .danger: return AppTheme.danger
+        case .neutral: return .secondary
         }
     }
 }

@@ -1,13 +1,12 @@
 import SwiftUI
 
-/// Dedicated Auto-Test monitor tab:
-/// Calm summary banner, segmented filter, 1-tap Re-test button & swipe gesture, and rich bug breakdown sheet.
+/// Clean Apple Native Auto-Test monitor tab.
 struct AutoTestTabView: View {
     @Environment(AppStore.self) private var store
 
     private enum Filter: String, CaseIterable, Identifiable {
         case all = "すべて"
-        case issues = "バグ・エラー"
+        case issues = "不具合"
         case passed = "合格"
         case untested = "未実行"
         var id: String { rawValue }
@@ -38,12 +37,10 @@ struct AutoTestTabView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                // Calm status summary strip (no hero-metric clutter)
                 Section {
                     summaryRow
                 }
 
-                // Segmented filter
                 Section {
                     Picker("絞り込み", selection: $filter) {
                         ForEach(Filter.allCases) { f in
@@ -60,7 +57,7 @@ struct AutoTestTabView: View {
                         ContentUnavailableView(
                             "該当するテスト項目がありません",
                             systemImage: "checkmark.shield",
-                            description: Text("Orca の回答が返ると、テスト可能なプロジェクトは確認なしで自動的に検証されます。")
+                            description: Text("Orca の回答が返ると、テスト可能なプロジェクトは自動的に検証されます。")
                         )
                         .padding(.vertical, 20)
                     }
@@ -78,7 +75,7 @@ struct AutoTestTabView: View {
                                         } label: {
                                             Label("再テスト", systemImage: "play.fill")
                                         }
-                                        .tint(AppTheme.live)
+                                        .tint(AppTheme.accent)
                                     }
                                 }
                         }
@@ -125,16 +122,16 @@ struct AutoTestTabView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if summary.testing > 0 {
-                    LivePulseDot(color: AppTheme.live, size: 9)
+                    LivePulseDot(color: AppTheme.accent, size: 8)
                     Text("\(summary.runningProject) をテスト中…")
                         .font(.subheadline.weight(.semibold))
                 } else if summary.bug > 0 {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(AppTheme.danger)
-                    Text("バグ検出 \(summary.bug) 件")
+                    Text("不具合検出 \(summary.bug) 件")
                         .font(.subheadline.weight(.semibold))
                 } else {
-                    Image(systemName: "checkmark.seal.fill")
+                    Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(AppTheme.done)
                     Text("自動テスト稼働中")
                         .font(.subheadline.weight(.semibold))
@@ -142,21 +139,29 @@ struct AutoTestTabView: View {
                 Spacer()
                 if !summary.latestProject.isEmpty && !summary.latestTimeStr.isEmpty {
                     Text("\(summary.latestProject) · \(summary.latestTimeStr)")
-                        .font(.caption.monospaced())
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
 
-            HStack(spacing: 8) {
-                StatusPill(text: "合格 \(summary.passed)", tone: .done, monospaced: true)
+            HStack(spacing: 14) {
+                Text("合格 \(summary.passed)")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(AppTheme.done)
                 if summary.bug + summary.error > 0 {
-                    StatusPill(text: "問題 \(summary.bug + summary.error)", tone: .danger, monospaced: true)
+                    Text("問題 \(summary.bug + summary.error)")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(AppTheme.danger)
                 }
                 if summary.testing > 0 {
-                    StatusPill(text: "実行中 \(summary.testing)", tone: .live, monospaced: true, showPulse: true)
+                    Text("実行中 \(summary.testing)")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(AppTheme.accent)
                 }
-                StatusPill(text: "対象外/待機 \(summary.skipped + summary.untested)", tone: .neutral, monospaced: true)
+                Text("待機・対象外 \(summary.skipped + summary.untested)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)
@@ -170,18 +175,22 @@ struct AutoTestTabView: View {
             ? (label: "テスト中…", tone: .live)
             : StatusMeta.autoTestBadge(at, agentState: row.agent?.state)
 
-        return HStack(alignment: .top, spacing: 12) {
+        return HStack(alignment: .center, spacing: 12) {
             Button {
                 selectedRow = row
             } label: {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(row.projectLabel ?? "Orca")
-                            .font(.body.weight(.semibold))
+                            .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         if let badge {
-                            StatusPill(text: badge.label, tone: badge.tone, showPulse: isRunning || at?.status == .running || at?.status == .judging)
+                            StatusPill(
+                                text: badge.label,
+                                tone: badge.tone,
+                                showPulse: isRunning || at?.status == .running || at?.status == .judging
+                            )
                         }
                         Spacer(minLength: 4)
                         if let updated = at?.updatedAt, !updated.isEmpty {
@@ -207,21 +216,6 @@ struct AutoTestTabView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
-
-                    if let cmds = at?.commandSummary, !cmds.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 5) {
-                                ForEach(cmds, id: \.self) { cmd in
-                                    Text(cmd)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                }
-                            }
-                        }
-                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -239,7 +233,7 @@ struct AutoTestTabView: View {
                     } else {
                         Image(systemName: "play.circle.fill")
                             .font(.title2)
-                            .foregroundStyle(store.runner.connected ? AppTheme.live : Color.secondary.opacity(0.35))
+                            .foregroundStyle(store.runner.connected ? AppTheme.accent : Color.secondary.opacity(0.32))
                     }
                 }
                 .buttonStyle(.plain)

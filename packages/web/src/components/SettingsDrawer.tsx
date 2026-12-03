@@ -1,12 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Brain,
   CheckCircle2,
-  Cpu,
-  FolderGit2,
   Loader2,
   RefreshCw,
-  Server,
   X,
   XCircle,
 } from 'lucide-react';
@@ -17,6 +13,7 @@ import type {
   RunnerStatus,
 } from '@tododone/shared';
 import { api } from '../api';
+import { AppleSwitch } from './AppleSwitch';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -72,7 +69,7 @@ export function SettingsDrawer({
       const res = await api.fetchLlmModels(draft);
       setModels(res.models);
       if (res.models.length === 0) {
-        setModelError('応答はありましたがロード済みモデルが0件です');
+        setModelError('ロード済みモデルが0件でした');
       }
     } catch (err) {
       setModelError(err instanceof Error ? err.message : String(err));
@@ -133,156 +130,144 @@ export function SettingsDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end"
+      className="fixed inset-0 z-50 flex justify-end sm:p-3"
       style={{ backgroundColor: 'var(--sheet-backdrop)' }}
       onClick={onClose}
     >
       <div
-        className="animate-sheet-in flex h-full w-full max-w-[520px] flex-col border-l border-[var(--border)] bg-[var(--bg-ground)]"
+        className="apple-sheet animate-sheet-in flex h-full w-full max-w-[540px] flex-col overflow-hidden sm:rounded-[26px]"
         role="dialog"
         aria-label="設定"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-surface)] px-5">
-          <h2 className="text-[16px] font-semibold text-[var(--ink)]">設定</h2>
+        {/* Translucent Apple Settings Header */}
+        <header className="liquid-glass-strong flex h-14 shrink-0 items-center justify-between border-b border-[var(--separator-inset)] px-5">
+          <h2 className="text-[17px] font-semibold text-[var(--ink)]">設定</h2>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--ink-2)] hover:bg-[var(--bg-subtle)]"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink)] transition-colors hover:bg-[var(--bg-pressed)]"
             aria-label="設定を閉じる"
           >
-            <X className="h-4 w-4" strokeWidth={1.75} />
+            <X className="h-4 w-4" strokeWidth={2} />
           </button>
-        </div>
+        </header>
 
         <form onSubmit={handleSave} className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
-          {/* Local LLM */}
-          <section className="space-y-3">
-            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--ink)]">
-              <Cpu className="h-4 w-4 text-[var(--ink-2)]" strokeWidth={1.75} />
-              <span>ローカルLLM（仕様策定・自動判定・仕様チェック）</span>
-            </div>
+          {/* 1. Local LLM */}
+          <section className="space-y-2">
+            <h3 className="px-2 text-[13px] font-medium text-[var(--ink-2)]">ローカル LLM</h3>
 
-            <div className="space-y-3.5 rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4">
-              <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-[var(--ink-2)]">
-                  OpenAI互換 API エンドポイント
-                </label>
-                <input
-                  type="text"
-                  value={draft.llmBaseUrl}
-                  onChange={(e) => update('llmBaseUrl', e.target.value)}
-                  placeholder="http://127.0.0.1:1234/v1"
-                  className="font-mono-data h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)] focus:border-[var(--ink)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                />
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {[
-                    {
-                      label: 'ninfer-inkling (intel:8083)',
-                      url: 'http://127.0.0.1:8083/v1',
-                      node: 'server' as const,
-                      model: 'inkling-2-mini',
-                    },
-                    {
-                      label: 'ninfer-27b (intel:8083)',
-                      url: 'http://127.0.0.1:8083/v1',
-                      node: 'server' as const,
-                      model: 'qwen3.8-27b',
-                    },
-                    {
-                      label: 'LM Studio (1234)',
-                      url: 'http://127.0.0.1:1234/v1',
-                      node: 'runner' as const,
-                      model: '',
-                    },
-                    {
-                      label: 'Ollama (11434)',
-                      url: 'http://127.0.0.1:11434/v1',
-                      node: 'runner' as const,
-                      model: '',
-                    },
-                  ].map((preset) => (
+            <div className="apple-group divide-y divide-[var(--separator-inset)] overflow-hidden">
+              {/* Presets */}
+              <div className="flex flex-wrap gap-1.5 px-4 py-3">
+                {[
+                  {
+                    label: 'ninfer-inkling',
+                    url: 'http://127.0.0.1:8083/v1',
+                    node: 'server' as const,
+                    model: 'inkling-2-mini',
+                  },
+                  {
+                    label: 'ninfer-27b',
+                    url: 'http://127.0.0.1:8083/v1',
+                    node: 'server' as const,
+                    model: 'qwen3.8-27b',
+                  },
+                  {
+                    label: 'LM Studio',
+                    url: 'http://127.0.0.1:1234/v1',
+                    node: 'runner' as const,
+                    model: '',
+                  },
+                  {
+                    label: 'Ollama',
+                    url: 'http://127.0.0.1:11434/v1',
+                    node: 'runner' as const,
+                    model: '',
+                  },
+                ].map((preset) => {
+                  const active =
+                    draft.llmBaseUrl === preset.url &&
+                    draft.llmModel === preset.model &&
+                    draft.llmExecutionNode === preset.node;
+                  return (
                     <button
                       key={preset.label}
                       type="button"
                       onClick={() => {
                         update('llmBaseUrl', preset.url);
                         update('llmExecutionNode', preset.node);
-                        if (preset.model !== undefined) {
-                          update('llmModel', preset.model);
-                        }
+                        update('llmModel', preset.model);
                       }}
-                      className="rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]"
+                      className="rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors"
+                      style={
+                        active
+                          ? { backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }
+                          : { backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-2)' }
+                      }
                     >
                       {preset.label}
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
 
-              <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-[var(--ink-2)]">
-                  接続元ノード
-                </label>
-                <div className="grid grid-cols-2 gap-2">
+              {/* Execution Node Segmented Control */}
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">実行ノード</span>
+                <div className="inline-flex rounded-full bg-[var(--bg-subtle)] p-0.5 text-[12.5px] font-medium">
                   {(
                     [
-                      { id: 'runner', title: 'TUF01 Runner 経由', desc: 'TUF01のLM StudioやLAN先へ接続' },
-                      { id: 'server', title: 'intel-server Hub 経由', desc: 'サーバー側ローカルLLMへ接続' },
+                      { id: 'server', label: 'intel-server' },
+                      { id: 'runner', label: 'TUF01' },
                     ] as const
                   ).map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() => update('llmExecutionNode', opt.id)}
-                      className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                      className={`rounded-full px-3 py-1 transition-all ${
                         draft.llmExecutionNode === opt.id
-                          ? 'border-[var(--ink)] bg-[var(--bg-subtle)]'
-                          : 'border-[var(--border)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]'
+                          ? 'liquid-lens text-[var(--ink)]'
+                          : 'text-[var(--ink-2)]'
                       }`}
                     >
-                      <div className="text-[12.5px] font-semibold text-[var(--ink)]">{opt.title}</div>
-                      <div className="mt-0.5 text-[11px] text-[var(--ink-3)]">{opt.desc}</div>
+                      {opt.label}
                     </button>
                   ))}
                 </div>
               </div>
 
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-[12px] font-medium text-[var(--ink-2)]">
-                    モデル名（空欄なら自動選択）
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void handleFetchModels()}
-                    disabled={loadingModels}
-                    className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--live)] hover:underline disabled:opacity-50"
-                  >
-                    {loadingModels ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    モデル一覧を取得
-                  </button>
-                </div>
-
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="shrink-0 text-[14.5px] text-[var(--ink)]">API URL</label>
                 <input
                   type="text"
-                  value={draft.llmModel}
-                  onChange={(e) => update('llmModel', e.target.value)}
-                  placeholder="例: qwen/qwen3.6-35b-a3b / google/gemma-4-26b-a4b-qat"
-                  className="font-mono-data h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)] focus:border-[var(--ink)] focus:bg-[var(--bg-surface)] focus:outline-none"
+                  value={draft.llmBaseUrl}
+                  onChange={(e) => update('llmBaseUrl', e.target.value)}
+                  placeholder="http://127.0.0.1:8083/v1"
+                  className="font-mono-data min-w-0 flex-1 bg-transparent text-right text-[13px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
                 />
+              </div>
 
+              <div className="px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <label className="shrink-0 text-[14.5px] text-[var(--ink)]">モデル名</label>
+                  <input
+                    type="text"
+                    value={draft.llmModel}
+                    onChange={(e) => update('llmModel', e.target.value)}
+                    placeholder="自動選択"
+                    className="font-mono-data min-w-0 flex-1 bg-transparent text-right text-[13px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
+                  />
+                </div>
                 {models.length > 0 && (
                   <select
                     value={draft.llmModel}
                     onChange={(e) => update('llmModel', e.target.value)}
-                    className="font-mono-data mt-2 h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--ink)]"
+                    className="font-mono-data mt-2 h-9 w-full rounded-xl bg-[var(--bg-surface-secondary)] px-3 text-[12.5px] text-[var(--ink)]"
                   >
-                    <option value="">（取得したモデルから選択）</option>
+                    <option value="">取得したモデルから選択</option>
                     {models.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.id}
@@ -290,403 +275,374 @@ export function SettingsDrawer({
                     ))}
                   </select>
                 )}
-
-                {modelError && <p className="mt-1.5 text-[12px] text-[var(--danger)]">{modelError}</p>}
+                {modelError && (
+                  <p className="mt-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>
+                    {modelError}
+                  </p>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    API Key（任意）
-                  </label>
-                  <input
-                    type="password"
-                    value={draft.llmApiKey}
-                    onChange={(e) => update('llmApiKey', e.target.value)}
-                    placeholder="不要なら空欄"
-                    className="h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    Temperature
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max="1.2"
-                    value={draft.llmTemperature}
-                    onChange={(e) => update('llmTemperature', Number(e.target.value))}
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-2)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="shrink-0 text-[14.5px] text-[var(--ink)]">API Key</label>
                 <input
-                  type="checkbox"
-                  checked={draft.autoStartLmStudio}
-                  onChange={(e) => update('autoStartLmStudio', e.target.checked)}
-                  className="h-4 w-4 accent-[var(--ink)]"
+                  type="password"
+                  value={draft.llmApiKey}
+                  onChange={(e) => update('llmApiKey', e.target.value)}
+                  placeholder="任意"
+                  className="min-w-0 flex-1 bg-transparent text-right text-[13.5px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
                 />
-                <span>TUF01で LM Studio 停止中なら自動起動を試みる</span>
-              </label>
+              </div>
 
-              <div>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="shrink-0 text-[14.5px] text-[var(--ink)]">Temperature</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="1.2"
+                  value={draft.llmTemperature}
+                  onChange={(e) => update('llmTemperature', Number(e.target.value))}
+                  className="tabular-nums w-20 bg-transparent text-right text-[14px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">LM Studio を自動起動</span>
+                <AppleSwitch
+                  checked={draft.autoStartLmStudio}
+                  onChange={(v) => update('autoStartLmStudio', v)}
+                  ariaLabel="LM Studio を自動起動"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => void handleFetchModels()}
+                  disabled={loadingModels}
+                  className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[var(--accent)] hover:opacity-80 disabled:opacity-45"
+                >
+                  {loadingModels && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>モデル一覧を取得</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleTestLlm()}
                   disabled={testing}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3.5 text-[13px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[var(--accent)] hover:opacity-80 disabled:opacity-45"
                 >
-                  {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                  ローカルLLM疎通テスト
+                  {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>接続テスト</span>
                 </button>
-
-                {testResult && (
-                  <div
-                    className="mt-2.5 rounded-xl border px-3.5 py-2.5 text-[12.5px]"
-                    style={{
-                      backgroundColor: testResult.ok ? 'var(--done-bg)' : 'var(--danger-bg)',
-                      borderColor: testResult.ok ? 'var(--done-border)' : 'var(--danger-border)',
-                      color: testResult.ok ? 'var(--done)' : 'var(--danger)',
-                    }}
-                  >
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      {testResult.ok ? (
-                        <CheckCircle2 className="h-4 w-4" />
-                      ) : (
-                        <XCircle className="h-4 w-4" />
-                      )}
-                      <span>
-                        {testResult.ok
-                          ? `接続OK (${testResult.model} / ${testResult.latencyMs}ms)`
-                          : '接続失敗'}
-                      </span>
-                    </div>
-                    <p className="mt-1 break-all">
-                      {testResult.ok ? testResult.replyPreview : testResult.error}
-                    </p>
-                  </div>
-                )}
               </div>
+
+              {testResult && (
+                <div className="px-4 py-3 text-[13px]">
+                  <div
+                    className="flex items-center gap-1.5 font-medium"
+                    style={{ color: testResult.ok ? 'var(--done)' : 'var(--danger)' }}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="h-4 w-4" />
+                    ) : (
+                      <XCircle className="h-4 w-4" />
+                    )}
+                    <span>
+                      {testResult.ok
+                        ? `接続OK（${testResult.model} · ${testResult.latencyMs}ms）`
+                        : '接続失敗'}
+                    </span>
+                  </div>
+                  <p className="mt-1 break-all text-[12.5px] text-[var(--ink-2)]">
+                    {testResult.ok ? testResult.replyPreview : testResult.error}
+                  </p>
+                </div>
+              )}
             </div>
           </section>
 
-          {/* Mem0 Memory Engine */}
-          <section className="space-y-3">
-            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--ink)]">
-              <Brain className="h-4 w-4 text-[var(--ink-2)]" strokeWidth={1.75} />
-              <span>Mem0 長期メモリ</span>
-            </div>
+          {/* 2. Mem0 Long-Term Memory & Autonomy */}
+          <section className="space-y-2">
+            <h3 className="px-2 text-[13px] font-medium text-[var(--ink-2)]">
+              Mem0 メモリと自律判断
+            </h3>
 
-            <div className="space-y-3.5 rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4">
-              <label className="flex items-center gap-2.5 text-[13px] font-medium text-[var(--ink)]">
-                <input
-                  type="checkbox"
+            <div className="apple-group divide-y divide-[var(--separator-inset)] overflow-hidden">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">Mem0 メモリを使用</span>
+                <AppleSwitch
                   checked={draft.mem0Enabled}
-                  onChange={(e) => update('mem0Enabled', e.target.checked)}
-                  className="h-4 w-4 accent-[var(--ink)]"
+                  onChange={(v) => update('mem0Enabled', v)}
+                  ariaLabel="Mem0 メモリを使用"
                 />
-                <span>ローカルLLMで Mem0 の記憶（自動学習・関連記憶の参照）を使う</span>
-              </label>
+              </div>
 
-              <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-[var(--ink-2)]">
-                  Mem0 エンドポイント URL
-                </label>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="shrink-0 text-[14.5px] text-[var(--ink)]">Mem0 URL</label>
                 <input
                   type="text"
                   value={draft.mem0BaseUrl}
                   onChange={(e) => update('mem0BaseUrl', e.target.value)}
                   placeholder="http://127.0.0.1:3771"
-                  className="font-mono-data h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                  className="font-mono-data min-w-0 flex-1 bg-transparent text-right text-[13px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
                 />
-                <p className="mt-1 text-[11.5px] text-[var(--ink-3)]">
-                  既定は intel-server-LZ 上のセルフホスト Mem0 OSS（<code className="font-mono-data">http://127.0.0.1:3771</code>）です。
-                </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    User ID
-                  </label>
-                  <input
-                    type="text"
-                    value={draft.mem0UserId}
-                    onChange={(e) => update('mem0UserId', e.target.value)}
-                    placeholder="default"
-                    className="font-mono-data h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    参照する記憶数（上限）
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="20"
-                    value={draft.mem0MaxResults}
-                    onChange={(e) => update('mem0MaxResults', Number(e.target.value))}
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="shrink-0 text-[14.5px] text-[var(--ink)]">User ID</label>
+                <input
+                  type="text"
+                  value={draft.mem0UserId}
+                  onChange={(e) => update('mem0UserId', e.target.value)}
+                  className="font-mono-data min-w-0 flex-1 bg-transparent text-right text-[13px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
+                />
               </div>
 
-              <div>
-                <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                  Mem0 API Key（セルフホスト時は空欄でOK / Cloud 利用時のみ入力）
-                </label>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="shrink-0 text-[14.5px] text-[var(--ink)]">参照記憶数（上限）</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="20"
+                  value={draft.mem0MaxResults}
+                  onChange={(e) => update('mem0MaxResults', Number(e.target.value))}
+                  className="tabular-nums w-20 bg-transparent text-right text-[14px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="shrink-0 text-[14.5px] text-[var(--ink)]">Mem0 API Key</label>
                 <input
                   type="password"
                   value={draft.mem0ApiKey}
                   onChange={(e) => update('mem0ApiKey', e.target.value)}
-                  placeholder="セルフホスト時は不要"
-                  className="h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                  placeholder="セルフホスト時は空欄"
+                  className="min-w-0 flex-1 bg-transparent text-right text-[13.5px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
                 />
               </div>
 
-              <div className="space-y-2.5 border-t border-[var(--border)] pt-3">
-                <div className="text-[12px] font-semibold text-[var(--ink)]">
-                  自律蒸留・自動改善案・選択肢の自動選択
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">対話を自動で蒸留</span>
+                <AppleSwitch
+                  checked={draft.autoDistillEnabled}
+                  onChange={(v) => update('autoDistillEnabled', v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">改善案を自動生成</span>
+                <AppleSwitch
+                  checked={draft.autoProposeEnabled}
+                  onChange={(v) => update('autoProposeEnabled', v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <div>
+                  <div className="text-[14.5px] text-[var(--ink)]">重大な不具合のみ提案</div>
+                  <div className="text-[12px] text-[var(--ink-3)]">問題がなければ何もしない</div>
                 </div>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
-                  <input
-                    type="checkbox"
-                    checked={draft.autoDistillEnabled}
-                    onChange={(e) => update('autoDistillEnabled', e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink)]"
-                  />
-                  <span>Orca / Antigravity の対話を定期的に Mem0 へ自動蒸留する</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
-                  <input
-                    type="checkbox"
-                    checked={draft.autoProposeEnabled}
-                    onChange={(e) => update('autoProposeEnabled', e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink)]"
-                  />
-                  <span>Mem0 の記憶から改善案を自動で生成する</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
-                  <input
-                    type="checkbox"
-                    checked={draft.proposeOnlyMajorIssues !== false}
-                    onChange={(e) => update('proposeOnlyMajorIssues', e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink)]"
-                  />
-                  <span>大きなバグや不整合がある場合のみ提案する（問題がなければ何もしない）</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
-                  <input
-                    type="checkbox"
-                    checked={draft.autoSelectOptionsEnabled}
-                    onChange={(e) => update('autoSelectOptionsEnabled', e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink)]"
-                  />
-                  <span>改善案および Orca 質問の選択肢を Mem0 で自動選択する</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
-                  <input
-                    type="checkbox"
-                    checked={draft.stopWhenCompleted !== false}
-                    onChange={(e) => update('stopWhenCompleted', e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink)]"
-                  />
-                  <span>完了と判断したらそれ以上なにもしない（Orca への追加送信・要対応表示を停止）</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-2)]">
-                  <input
-                    type="checkbox"
-                    checked={draft.autoExecuteProposalsEnabled}
-                    onChange={(e) => update('autoExecuteProposalsEnabled', e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink)]"
-                  />
-                  <span>自動選択した改善案をそのまま Orca へ自動投入する（オフ時はアプリでワンタップ実行）</span>
-                </label>
-                <div className="flex items-center justify-between gap-3 pt-1">
-                  <label className="text-[12px] font-medium text-[var(--ink-2)]">
-                    自律サイクル間隔（分）
-                  </label>
-                  <input
-                    type="number"
-                    min="10"
-                    max="1440"
-                    value={draft.autoProposeIntervalMinutes}
-                    onChange={(e) => update('autoProposeIntervalMinutes', Number(e.target.value))}
-                    className="tabular-nums h-9 w-28 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
+                <AppleSwitch
+                  checked={draft.proposeOnlyMajorIssues !== false}
+                  onChange={(v) => update('proposeOnlyMajorIssues', v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">選択肢を Mem0 で自動選択</span>
+                <AppleSwitch
+                  checked={draft.autoSelectOptionsEnabled}
+                  onChange={(v) => update('autoSelectOptionsEnabled', v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">完了判断時は追加対応しない</span>
+                <AppleSwitch
+                  checked={draft.stopWhenCompleted !== false}
+                  onChange={(v) => update('stopWhenCompleted', v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">改善案を Orca へ自動投入</span>
+                <AppleSwitch
+                  checked={draft.autoExecuteProposalsEnabled}
+                  onChange={(v) => update('autoExecuteProposalsEnabled', v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="text-[14.5px] text-[var(--ink)]">自律サイクル間隔（分）</label>
+                <input
+                  type="number"
+                  min="10"
+                  max="1440"
+                  value={draft.autoProposeIntervalMinutes}
+                  onChange={(e) => update('autoProposeIntervalMinutes', Number(e.target.value))}
+                  className="tabular-nums w-20 bg-transparent text-right text-[14px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
+                />
               </div>
             </div>
           </section>
 
-          {/* Repo & Orca */}
-          <section className="space-y-3">
-            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--ink)]">
-              <FolderGit2 className="h-4 w-4 text-[var(--ink-2)]" strokeWidth={1.75} />
-              <span>リポジトリ・Orca・自動ループ</span>
-            </div>
+          {/* 3. Repository & Orca */}
+          <section className="space-y-2">
+            <h3 className="px-2 text-[13px] font-medium text-[var(--ink-2)]">
+              リポジトリと自動実行
+            </h3>
 
-            <div className="space-y-3.5 rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4">
-              <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-[var(--ink-2)]">
-                  TUF01 プロジェクト保存先親フォルダ
-                </label>
+            <div className="apple-group divide-y divide-[var(--separator-inset)] overflow-hidden">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">メモの自動検知</span>
+                <AppleSwitch
+                  checked={draft.autoDetectEnabled}
+                  onChange={(v) => update('autoDetectEnabled', v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="text-[14.5px] text-[var(--ink)]">保存親フォルダ</label>
                 <input
                   type="text"
                   value={draft.projectsRootDir}
                   onChange={(e) => update('projectsRootDir', e.target.value)}
-                  className="font-mono-data h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
+                  className="font-mono-data min-w-0 flex-1 bg-transparent text-right text-[13px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3">
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink)]">
-                  <input
-                    type="checkbox"
-                    checked={draft.githubAutoCreate}
-                    onChange={(e) => update('githubAutoCreate', e.target.checked)}
-                    className="h-4 w-4 accent-[var(--ink)]"
-                  />
-                  <span>GitHubリポジトリを自動作成・初回push</span>
-                </label>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">GitHub を自動作成</span>
+                <AppleSwitch
+                  checked={draft.githubAutoCreate}
+                  onChange={(v) => update('githubAutoCreate', v)}
+                />
+              </div>
+
+              {draft.githubAutoCreate && (
+                <div className="flex items-center justify-between gap-3 px-4 py-3">
+                  <span className="text-[14.5px] text-[var(--ink)]">リポジトリ公開範囲</span>
+                  <select
+                    value={draft.githubVisibility}
+                    onChange={(e) =>
+                      update('githubVisibility', e.target.value as 'private' | 'public')
+                    }
+                    className="bg-transparent text-right text-[14px] font-medium text-[var(--accent)] focus:outline-none"
+                  >
+                    <option value="private">Private</option>
+                    <option value="public">Public</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14.5px] text-[var(--ink)]">既定エージェント</span>
                 <select
-                  value={draft.githubVisibility}
-                  onChange={(e) => update('githubVisibility', e.target.value as 'private' | 'public')}
-                  disabled={!draft.githubAutoCreate}
-                  className="h-9 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12.5px] text-[var(--ink)]"
+                  value={draft.defaultAgent}
+                  onChange={(e) => update('defaultAgent', e.target.value)}
+                  className="bg-transparent text-right text-[14px] font-medium text-[var(--accent)] focus:outline-none"
                 >
-                  <option value="private">Private</option>
-                  <option value="public">Public</option>
+                  {agentOptions.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    既定 Orca エージェント
-                  </label>
-                  <select
-                    value={draft.defaultAgent}
-                    onChange={(e) => update('defaultAgent', e.target.value)}
-                    className="h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[13px] text-[var(--ink)]"
-                  >
-                    {agentOptions.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    最大改善ループ回数
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    value={draft.defaultMaxIterations}
-                    onChange={(e) => update('defaultMaxIterations', Number(e.target.value))}
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    自動検知猶予 (秒)
-                  </label>
-                  <input
-                    type="number"
-                    min="2"
-                    max="120"
-                    value={draft.autoDetectDelaySeconds}
-                    onChange={(e) => update('autoDetectDelaySeconds', Number(e.target.value))}
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--ink-2)]">
-                    テスト上限 (秒)
-                  </label>
-                  <input
-                    type="number"
-                    min="15"
-                    max="900"
-                    value={draft.testTimeoutSeconds}
-                    onChange={(e) => update('testTimeoutSeconds', Number(e.target.value))}
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)]"
-                  />
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2.5 border-t border-[var(--border)] pt-3 text-[13px] text-[var(--ink)]">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="text-[14.5px] text-[var(--ink)]">最大改善ループ回数</label>
                 <input
-                  type="checkbox"
-                  checked={draft.autoDetectEnabled}
-                  onChange={(e) => update('autoDetectEnabled', e.target.checked)}
-                  className="h-4 w-4 accent-[var(--ink)]"
+                  type="number"
+                  min="1"
+                  max="10"
+                  value={draft.defaultMaxIterations}
+                  onChange={(e) => update('defaultMaxIterations', Number(e.target.value))}
+                  className="tabular-nums w-20 bg-transparent text-right text-[14px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
                 />
-                <span>メモ追加・追記を自動で検知して振り分け・実行する</span>
-              </label>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="text-[14.5px] text-[var(--ink)]">自動検知猶予（秒）</label>
+                <input
+                  type="number"
+                  min="2"
+                  max="120"
+                  value={draft.autoDetectDelaySeconds}
+                  onChange={(e) => update('autoDetectDelaySeconds', Number(e.target.value))}
+                  className="tabular-nums w-20 bg-transparent text-right text-[14px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label className="text-[14.5px] text-[var(--ink)]">テスト上限（秒）</label>
+                <input
+                  type="number"
+                  min="15"
+                  max="900"
+                  value={draft.testTimeoutSeconds}
+                  onChange={(e) => update('testTimeoutSeconds', Number(e.target.value))}
+                  className="tabular-nums w-20 bg-transparent text-right text-[14px] text-[var(--ink-2)] focus:text-[var(--ink)] focus:outline-none"
+                />
+              </div>
             </div>
           </section>
 
-          {/* Runner Diagnostics */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--ink)]">
-                <Server className="h-4 w-4 text-[var(--ink-2)]" strokeWidth={1.75} />
-                <span>TUF01 Runner 状態</span>
-              </div>
+          {/* 4. Runner Status */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between px-2">
+              <h3 className="text-[13px] font-medium text-[var(--ink-2)]">TUF01 Runner</h3>
               {runner.connected && (
                 <button
                   type="button"
                   onClick={() => void handleRefreshRunner()}
                   disabled={refreshingRunner}
-                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--live)] hover:underline"
+                  className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--accent)] hover:opacity-80"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${refreshingRunner ? 'animate-spin' : ''}`} />
-                  再スキャン
+                  <span>再スキャン</span>
                 </button>
               )}
             </div>
 
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4 text-[13px]">
-              <dl className="grid grid-cols-2 gap-y-2.5">
-                <dt className="text-[var(--ink-3)]">接続状態</dt>
-                <dd className="font-medium text-[var(--ink)]">
-                  {runner.connected ? `オンライン (${runner.hostname})` : 'オフライン'}
-                </dd>
-                <dt className="text-[var(--ink-3)]">Orca Runtime</dt>
-                <dd className="font-medium text-[var(--ink)]">
-                  {runner.connected ? (runner.orcaReady ? '接続OK' : '未検出 / 停止中') : '—'}
-                </dd>
-                <dt className="text-[var(--ink-3)]">GitHub CLI (gh)</dt>
-                <dd className="font-medium text-[var(--ink)]">
-                  {runner.connected ? (runner.ghReady ? '認証済み' : '未認証') : '—'}
-                </dd>
-                <dt className="text-[var(--ink-3)]">検出エージェント</dt>
-                <dd className="font-mono-data text-[12px] text-[var(--ink)]">
+            <div className="apple-group divide-y divide-[var(--separator-inset)] overflow-hidden text-[14px]">
+              <div className="flex items-center justify-between px-4 py-3">
+                <span className="text-[var(--ink)]">接続状態</span>
+                <span
+                  className="font-medium"
+                  style={{ color: runner.connected ? 'var(--done)' : 'var(--ink-3)' }}
+                >
+                  {runner.connected ? `オンライン（${runner.hostname}）` : 'オフライン'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3">
+                <span className="text-[var(--ink)]">Orca Runtime</span>
+                <span className="text-[var(--ink-2)]">
+                  {runner.connected ? (runner.orcaReady ? '接続OK' : '停止中') : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3">
+                <span className="text-[var(--ink)]">GitHub CLI</span>
+                <span className="text-[var(--ink-2)]">
+                  {runner.connected ? (runner.ghReady ? '認証済' : '未認証') : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="shrink-0 text-[var(--ink)]">検出エージェント</span>
+                <span className="font-mono-data truncate text-[12.5px] text-[var(--ink-2)]">
                   {runner.installedAgents.map((a) => a.id).join(', ') || '—'}
-                </dd>
-              </dl>
+                </span>
+              </div>
             </div>
           </section>
         </form>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-surface)] px-5 py-3.5">
+        {/* Liquid Glass Footer Bar */}
+        <div className="liquid-glass-strong flex items-center justify-end gap-2.5 border-t border-[var(--separator-inset)] px-5 py-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="h-11 rounded-xl px-4 text-[13.5px] font-medium text-[var(--ink-2)] hover:bg-[var(--bg-subtle)]"
+            className="h-10 rounded-full px-4 text-[14px] font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)]"
           >
             キャンセル
           </button>
@@ -694,10 +650,10 @@ export function SettingsDrawer({
             type="button"
             disabled={saving}
             onClick={(e) => void handleSave(e)}
-            className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--btn-primary-bg)] px-5 text-[13.5px] font-semibold text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-50"
+            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--accent)] px-5 text-[14px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-45"
           >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            設定を保存
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+            <span>保存</span>
           </button>
         </div>
       </div>

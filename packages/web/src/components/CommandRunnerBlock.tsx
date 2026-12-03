@@ -54,7 +54,7 @@ export function CommandRunnerBlock({
     if (runningId || !runnerConnected) return;
     if (cmd.dangerous) {
       const ok = window.confirm(
-        `破壊的または影響が大きい可能性のあるコマンドです。実行しますか？\n\n${cmd.command}`,
+        `影響が大きい可能性のあるコマンドです。実行しますか？\n\n${cmd.command}`,
       );
       if (!ok) return;
     }
@@ -92,18 +92,16 @@ export function CommandRunnerBlock({
   };
 
   return (
-    <div className="mt-3 space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-3">
-      <div className="flex items-center justify-between gap-2 text-[11.5px] font-semibold text-[var(--ink-2)]">
+    <div className="mt-4 overflow-hidden rounded-2xl bg-[var(--bg-surface-secondary)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--separator-inset)] px-4 py-2.5 text-[12.5px] font-medium text-[var(--ink-2)]">
         <span className="inline-flex items-center gap-1.5">
-          <Terminal className="h-3.5 w-3.5 text-[var(--ink)]" strokeWidth={2} />
-          <span>回答内のコマンド（ワンタッチ実行）</span>
+          <Terminal className="h-3.5 w-3.5 text-[var(--ink-2)]" strokeWidth={1.9} />
+          <span>コマンドを実行</span>
         </span>
-        <span className="font-mono-data tabular-nums text-[11px] text-[var(--ink-3)]">
-          {commands.length}件
-        </span>
+        <span className="tabular-nums text-[var(--ink-3)]">{commands.length}件</span>
       </div>
 
-      <div className="space-y-2">
+      <div className="divide-y divide-[var(--separator-inset)]">
         {commands.map((cmd) => {
           const isRunning = runningId === cmd.id;
           const res = results[cmd.id];
@@ -113,21 +111,15 @@ export function CommandRunnerBlock({
             : '';
 
           return (
-            <div
-              key={cmd.id}
-              className="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-2.5"
-            >
-              <div className="flex items-center justify-between gap-2">
+            <div key={cmd.id} className="px-4 py-3">
+              <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-semibold text-[var(--ink)]">
+                  <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--ink)]">
                     <span>{cmd.label}</span>
                     {cmd.dangerous && (
                       <span
-                        className="font-mono-data inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold"
-                        style={{
-                          backgroundColor: 'var(--danger-bg)',
-                          color: 'var(--danger)',
-                        }}
+                        className="inline-flex items-center gap-1 text-[11.5px] font-medium"
+                        style={{ color: 'var(--danger)' }}
                       >
                         <AlertTriangle className="h-3 w-3" />
                         注意
@@ -135,21 +127,17 @@ export function CommandRunnerBlock({
                     )}
                     {res && (
                       <span
-                        className="font-mono-data inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
-                        style={
-                          res.passed
-                            ? { backgroundColor: 'var(--done-bg)', color: 'var(--done)' }
-                            : { backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }
-                        }
+                        className="tabular-nums inline-flex items-center gap-1 text-[12px] font-medium"
+                        style={{ color: res.passed ? 'var(--done)' : 'var(--danger)' }}
                       >
                         {res.passed ? (
-                          <CheckCircle2 className="h-3 w-3" />
+                          <CheckCircle2 className="h-3.5 w-3.5" />
                         ) : (
-                          <XCircle className="h-3 w-3" />
+                          <XCircle className="h-3.5 w-3.5" />
                         )}
                         {res.passed
-                          ? `PASS ${(res.durationMs / 1000).toFixed(1)}s`
-                          : `FAIL (${res.timedOut ? 'timeout' : `exit ${res.exitCode}`})`}
+                          ? `成功 ${(res.durationMs / 1000).toFixed(1)}s`
+                          : `失敗 (${res.timedOut ? 'timeout' : `exit ${res.exitCode}`})`}
                       </span>
                     )}
                   </div>
@@ -162,33 +150,33 @@ export function CommandRunnerBlock({
                   type="button"
                   disabled={Boolean(runningId) || !runnerConnected}
                   onClick={() => void handleRun(cmd)}
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-semibold text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90 active:scale-95 disabled:opacity-40"
                 >
                   {isRunning ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Play className="h-3.5 w-3.5" strokeWidth={2.2} />
+                    <Play className="h-3 w-3 fill-current" />
                   )}
-                  <span>{isRunning ? '実行中...' : '実行'}</span>
+                  <span>{isRunning ? '実行中…' : '実行'}</span>
                 </button>
               </div>
 
               {res && (
-                <div className="mt-2 border-t border-[var(--border)] pt-2">
+                <div className="mt-2.5 border-t border-[var(--separator-inset)] pt-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() =>
                         setExpanded((prev) => ({ ...prev, [cmd.id]: !prev[cmd.id] }))
                       }
-                      className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                      className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
                     >
                       {isOpen ? (
                         <ChevronDown className="h-3.5 w-3.5" />
                       ) : (
                         <ChevronRight className="h-3.5 w-3.5" />
                       )}
-                      <span>{combinedOut ? '出力を表示/隠す' : '出力なし'}</span>
+                      <span>{combinedOut ? '出力を表示' : '出力なし'}</span>
                     </button>
 
                     {onSendResultToOrca && (
@@ -196,20 +184,23 @@ export function CommandRunnerBlock({
                         type="button"
                         disabled={sendingId === cmd.id || !runnerConnected}
                         onClick={() => void handleSendOutput(cmd, res)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                        className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--accent-tint)] px-3 text-[12px] font-medium text-[var(--accent)] transition-opacity hover:opacity-85 disabled:opacity-40"
                       >
                         {sendingId === cmd.id ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
                         ) : (
                           <Send className="h-3 w-3" />
                         )}
-                        <span>結果をOrcaへ送る</span>
+                        <span>結果を送信</span>
                       </button>
                     )}
                   </div>
 
                   {isOpen && combinedOut && (
-                    <pre className="font-mono-data mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] p-2 text-[11px] leading-relaxed text-[var(--ink-2)]">
+                    <pre
+                      className="font-mono-data mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-xl p-3 text-[11.5px] leading-relaxed"
+                      style={{ backgroundColor: 'var(--code-bg)', color: 'var(--code-fg)' }}
+                    >
                       {combinedOut}
                     </pre>
                   )}

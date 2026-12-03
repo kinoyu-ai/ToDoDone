@@ -1,12 +1,6 @@
 import SwiftUI
 
-/// Native iOS Settings Form covering:
-/// 1. Server Connection (Tailscale / Home LAN / Custom + Auto-Fallback + Live Ping)
-/// 2. Appearance (System / Light / Dark)
-/// 3. Auto-Detect & Execution Defaults
-/// 4. Local LLM (with 1-tap `ninfer-inkling` / `ninfer-27b` / LM Studio / Ollama presets + live test)
-/// 5. Mem0 Memory configuration
-/// 6. TUF01 Runner live status
+/// Native Apple Settings Form for `todoo`.
 struct SettingsTabView: View {
     @Environment(AppStore.self) private var store
 
@@ -28,7 +22,6 @@ struct SettingsTabView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // 1. Server Connection (Tailscale / Home LAN / Custom)
                 Section {
                     Picker("接続先", selection: $serverConfig.preset) {
                         ForEach(ServerPreset.allCases) { preset in
@@ -81,12 +74,11 @@ struct SettingsTabView: View {
                             .foregroundStyle(msg.ok ? AppTheme.done : AppTheme.danger)
                     }
                 } header: {
-                    Text("サーバー接続 (intel-server-LZ)")
+                    Text("サーバー接続")
                 } footer: {
                     Text("自宅 Wi-Fi でも外出先でも使える Tailscale（100.111.213.86:3770）がおすすめです。")
                 }
 
-                // 2. Appearance
                 Section("外観") {
                     Picker("テーマ", selection: Binding(
                         get: { store.appearance },
@@ -99,7 +91,6 @@ struct SettingsTabView: View {
                     .pickerStyle(.segmented)
                 }
 
-                // 3. Auto-Detect & Execution
                 Section("自動検知・実行") {
                     Toggle("メモ追加・編集時の自動検知", isOn: $draft.autoDetectEnabled)
 
@@ -135,9 +126,7 @@ struct SettingsTabView: View {
                     }
                 }
 
-                // 4. Local LLM Configuration
-                Section {
-                    // Quick 1-tap Presets
+                Section("ローカル LLM") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             llmPresetButton(
@@ -220,7 +209,7 @@ struct SettingsTabView: View {
                             if isTestingLlm {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Text("LLM 接続テスト")
+                                Text("接続テスト")
                             }
                         }
                         .disabled(isTestingLlm)
@@ -244,12 +233,9 @@ struct SettingsTabView: View {
                             }
                         }
                     }
-                } header: {
-                    Text("ローカル LLM")
                 }
 
-                // 5. Mem0 Memory Settings
-                Section("Mem0 メモリ") {
+                Section("Mem0 メモリと自律判断") {
                     Toggle("Mem0 メモリを有効にする", isOn: $draft.mem0Enabled)
 
                     LabeledContent("Mem0 URL") {
@@ -273,19 +259,18 @@ struct SettingsTabView: View {
                         LabeledContent("プロンプト参照件数", value: "\(draft.mem0MaxResults) 件")
                     }
 
-                    Toggle("Orca / Antigravity 対話を自動蒸留", isOn: $draft.autoDistillEnabled)
+                    Toggle("対話を自動で蒸留", isOn: $draft.autoDistillEnabled)
                     Toggle("Mem0 から改善案を自動生成", isOn: $draft.autoProposeEnabled)
-                    Toggle("大きなバグ・不整合のみ提案（問題なければ何もしない）", isOn: $draft.proposeOnlyMajorIssues)
+                    Toggle("大きな不具合・不整合のみ提案", isOn: $draft.proposeOnlyMajorIssues)
                     Toggle("選択肢を Mem0 で自動選択", isOn: $draft.autoSelectOptionsEnabled)
-                    Toggle("完了と判断したらそれ以上なにもしない", isOn: $draft.stopWhenCompleted)
+                    Toggle("完了判断時は追加対応しない", isOn: $draft.stopWhenCompleted)
                     Toggle("選択済の改善案を Orca へ自動投入", isOn: $draft.autoExecuteProposalsEnabled)
                     Stepper(value: $draft.autoProposeIntervalMinutes, in: 10 ... 360, step: 10) {
                         LabeledContent("自律サイクル間隔", value: "\(draft.autoProposeIntervalMinutes) 分")
                     }
                 }
 
-                // 6. Runner & System Status
-                Section("Windows Runner 状態") {
+                Section("TUF01 Runner 状態") {
                     LabeledContent("接続") {
                         HStack(spacing: 6) {
                             LivePulseDot(
@@ -350,7 +335,8 @@ struct SettingsTabView: View {
     }
 
     private func llmPresetButton(title: String, url: String, node: LlmExecutionNode, model: String) -> some View {
-        Button {
+        let isActive = draft.llmModel == model && draft.llmBaseUrl == url
+        return Button {
             Haptics.light()
             draft.llmBaseUrl = url
             draft.llmExecutionNode = node
@@ -358,15 +344,13 @@ struct SettingsTabView: View {
         } label: {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(
-                    draft.llmModel == model && draft.llmBaseUrl == url ? AppTheme.primaryButtonBackground : AppTheme.subtleFill,
+                    isActive ? AppTheme.accent : AppTheme.subtleFill,
                     in: Capsule()
                 )
-                .foregroundStyle(
-                    draft.llmModel == model && draft.llmBaseUrl == url ? AppTheme.primaryButtonForeground : .primary
-                )
+                .foregroundStyle(isActive ? .white : .primary)
         }
         .buttonStyle(.plain)
     }

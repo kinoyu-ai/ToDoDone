@@ -14,15 +14,28 @@ struct QuestionSheetTarget: Identifiable, Hashable {
     let fallbackMessage: String?
 }
 
-/// Focused 1-handed `?` question resolution sheet:
-/// Shows the LLM-structured summary, optional physical/PC steps checklist,
-/// auto-test status card, thumb-sized 50pt+ tap-to-choose options, and a keyboard-docked reply bar.
+struct QuestionDeckPayload: Identifiable, Hashable {
+    var id: String {
+        "\(initialIndex)-\(targets.map(\.sessionId).joined(separator: ","))"
+    }
+    let targets: [QuestionSheetTarget]
+    let initialIndex: Int
+}
+
+/// Quizlet Learn Mode spatial layout dressed 100% in Apple Native + Liquid Glass visuals:
+/// 1. Top progress rail (`1 / N`) + step controls when multiple questions are queued.
+/// 2. Calm, spacious Apple Prompt Card (project context, headline, summary, optional steps/commands).
+/// 3. Symmetrical Quizlet numbered choice grid (`1`, `2`, `3`, `4`) in pure Apple elevated tiles.
+/// 4. Floating Liquid Glass custom reply capsule dock at the bottom.
 struct QuestionActionSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
-    let target: QuestionSheetTarget
+    let targets: [QuestionSheetTarget]
     let onOpenFullChat: (String, String?) -> Void
+
+    @State private var remainingTargets: [QuestionSheetTarget]
+    @State private var currentIndex: Int
 
     @State private var transcript: OrcaSessionTranscript?
     @State private var manualAction: HumanActionPlan?
@@ -31,28 +44,57 @@ struct QuestionActionSheet: View {
     @State private var isAnalyzing = false
     @State private var isTesting = false
     @State private var isSending = false
+    @State private var selectedOptionIndex: Int?
     @State private var checkedSteps: Set<Int> = []
     @State private var customReply = ""
     @State private var errorMessage: String?
 
+    init(
+        target: QuestionSheetTarget,
+        onOpenFullChat: @escaping (String, String?) -> Void
+    ) {
+        self.init(targets: [target], initialIndex: 0, onOpenFullChat: onOpenFullChat)
+    }
+
+    init(
+        targets: [QuestionSheetTarget],
+        initialIndex: Int = 0,
+        onOpenFullChat: @escaping (String, String?) -> Void
+    ) {
+        self.targets = targets
+        self.onOpenFullChat = onOpenFullChat
+        self._remainingTargets = State(initialValue: targets)
+        let safeIdx = targets.isEmpty ? 0 : max(0, min(initialIndex, targets.count - 1))
+        self._currentIndex = State(initialValue: safeIdx)
+    }
+
+    private var target: QuestionSheetTarget? {
+        guard !remainingTargets.isEmpty else { return nil }
+        let idx = max(0, min(currentIndex, remainingTargets.count - 1))
+        return remainingTargets[idx]
+    }
+
     private var actionPlan: HumanActionPlan? {
+        guard let target else { return nil }
         let candidates = [manualAction, transcript?.humanAction, target.initialAction].compactMap { $0 }
         return candidates.first(where: { $0.source == "llm" }) ?? candidates.first
     }
 
     private var autoTest: AutoTestResult? {
-        manualAutoTest ?? transcript?.autoTest ?? target.initialAutoTest
+        guard let target else { return nil }
+        return manualAutoTest ?? transcript?.autoTest ?? target.initialAutoTest
     }
 
     private var effectiveQuestion: ExtractedQuestion? {
-        transcript?.extractedQuestion ?? target.initialQuestion
+        guard let target else { return nil }
+        return transcript?.extractedQuestion ?? target.initialQuestion
     }
 
     private var lastAssistantText: String {
         if let msg = transcript?.entries.reversed().first(where: { $0.kind == "message" && $0.role == "assistant" && !($0.text ?? "").isEmpty })?.text {
             return msg
         }
-        return target.fallbackMessage ?? ""
+        return target?.fallbackMessage ?? ""
     }
 
     private var actionKind: HumanActionKind {
@@ -60,6 +102,7 @@ struct QuestionActionSheet: View {
     }
 
     private var headline: String {
+        guard let target else { return "確認" }
         if let h = actionPlan?.headline, !h.isEmpty { return h }
         return "\(target.projectName) からの確認"
     }
@@ -76,6 +119,7 @@ struct QuestionActionSheet: View {
     }
 
     private var runnableCommands: [ExtractedCommand] {
+        guard let target else { return [] }
         let lists: [[ExtractedCommand]] = [
             transcript?.commands ?? [],
             actionPlan?.commands ?? [],
@@ -125,295 +169,335 @@ struct QuestionActionSheet: View {
         ]
     }
 
+    /// Use Quizlet's symmetrical 2-column grid when labels are short enough to stay clean on mobile.
+    private var useTwoColumnGrid: Bool {
+        options.count >= 2 && options.allSatisfy { $0.label.count <= 14 }
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Header metadata pills
-                    HStack(spacing: 8) {
-                        StatusPill(text: actionKind.label, tone: .alert)
-                        ProjectTag(name: target.projectName)
-                        Spacer()
-                        if actionPlan?.source == "llm" {
-                            Text("LLM整理")
-                                .font(.caption2.weight(.medium).monospaced())
-                                .foregroundStyle(.secondary)
-                        } else if store.runner.connected {
-                            Button {
-                                Task { await analyzeNow() }
-                            } label: {
-                                Label(isAnalyzing ? "解析中…" : "LLM整理", systemImage: "sparkles")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(isAnalyzing)
-                        }
-                    }
+            if let currentTarget = target {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        // 1. Quizlet Top Progress Rail (Apple Native)
+                        QuizletProgressRail(
+                            title: "要対応",
+                            currentIndex: currentIndex,
+                            totalCount: remainingTargets.count,
+                            accentColor: AppTheme.accent,
+                            onPrev: remainingTargets.count > 1 ? { stepQueue(by: -1) } : nil,
+                            onNext: remainingTargets.count > 1 ? { stepQueue(by: 1) } : nil
+                        )
 
-                    // Main Question Headline & Summary
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(headline)
-                            .font(.title3.weight(.bold))
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Text(summary)
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppTheme.alertSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(AppTheme.alertBorder.opacity(0.65), lineWidth: 1)
-                    )
-
-                    // Interactive PC/Device steps checklist (when present)
-                    if !steps.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("行う操作（タップでチェック）")
+                        // 2. Upper Stage: Quizlet Prompt Card (100% Apple Native Surface)
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 8) {
+                                Text(currentTarget.projectName)
                                     .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.primary)
+                                Text("·")
+                                    .foregroundStyle(.tertiary)
+                                Text(actionKind.label)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(AppTheme.alert)
+
                                 Spacer()
-                                Text("\(checkedSteps.count)/\(steps.count)")
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
 
-                            ForEach(Array(steps.enumerated()), id: \.offset) { idx, step in
-                                let isChecked = checkedSteps.contains(idx)
-                                Button {
-                                    Haptics.light()
-                                    if isChecked {
-                                        checkedSteps.remove(idx)
-                                    } else {
-                                        checkedSteps.insert(idx)
-                                    }
-                                } label: {
-                                    HStack(alignment: .top, spacing: 12) {
-                                        ZStack {
-                                            Circle()
-                                                .fill(isChecked ? AppTheme.done : AppTheme.alert)
-                                                .frame(width: 24, height: 24)
-                                            if isChecked {
-                                                Image(systemName: "checkmark")
-                                                    .font(.caption.weight(.bold))
-                                                    .foregroundStyle(.white)
-                                            } else {
-                                                Text("\(idx + 1)")
-                                                    .font(.caption.weight(.bold).monospacedDigit())
-                                                    .foregroundStyle(AppTheme.alertInk)
-                                            }
+                                if actionPlan?.source != "llm" && store.runner.connected {
+                                    Button {
+                                        Task { await analyzeNow(sessionId: currentTarget.sessionId) }
+                                    } label: {
+                                        if isAnalyzing {
+                                            ProgressView().controlSize(.mini)
+                                        } else {
+                                            Text("LLM整理")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(AppTheme.accent)
                                         }
-                                        .padding(.top, 1)
-
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            if let stepTarget = step.target, !stepTarget.isEmpty {
-                                                Text(stepTarget)
-                                                    .font(.caption2.weight(.semibold).monospaced())
-                                                    .foregroundStyle(.secondary)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                            }
-                                            Text(step.instruction)
-                                                .font(.subheadline)
-                                                .foregroundStyle(isChecked ? .secondary : .primary)
-                                                .strikethrough(isChecked)
-                                                .multilineTextAlignment(.leading)
-                                        }
-                                        Spacer(minLength: 0)
                                     }
-                                    .padding(12)
-                                    .frame(minHeight: 48)
-                                    .background(
-                                        isChecked ? AppTheme.doneSurface : AppTheme.surfaceBackground,
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    )
+                                    .disabled(isAnalyzing)
                                 }
-                                .buttonStyle(.plain)
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(headline)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+
+                                if !summary.isEmpty && summary != headline {
+                                    Text(summary)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+
+                            if isLoadingTranscript {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("最新の内容を確認中…")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
                             }
                         }
-                    }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .appleContentCard(cornerRadius: 22)
 
-                    // One-Touch Runnable Commands found in reply
-                    if !runnableCommands.isEmpty {
-                        CommandRunnerCard(
-                            sessionId: target.sessionId,
-                            commands: runnableCommands
-                        ) { formattedResult in
-                            await sendAnswer(formattedResult)
-                        }
-                    }
-
-                    // Compact Auto-Test Verification Status
-                    autoTestCard
-
-                    // Thumb-sized 1-tap Choice Buttons (50pt+ height)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("ワンタップで回答")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 2)
-
-                        ForEach(options) { opt in
-                            let isRec = opt.recommended == true
-                            Button {
-                                Task { await sendAnswer(opt.value) }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Text(opt.label)
-                                        .font(.body.weight(.semibold))
-                                        .multilineTextAlignment(.leading)
-                                    Spacer(minLength: 8)
-                                    if isSending {
-                                        ProgressView()
-                                            .tint(isRec ? AppTheme.primaryButtonForeground : .primary)
-                                    } else if isRec {
-                                        Text("おすすめ")
-                                            .font(.caption2.weight(.bold))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(AppTheme.alert, in: Capsule())
-                                            .foregroundStyle(AppTheme.alertInk)
-                                    } else {
-                                        Image(systemName: "arrow.up.right")
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                    }
+                        // Optional PC/Device Steps Checklist (Apple Reminders circles)
+                        if !steps.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack {
+                                    Text("実行する手順")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(checkedSteps.count) / \(steps.count)")
+                                        .font(.caption.weight(.medium).monospacedDigit())
+                                        .foregroundStyle(.tertiary)
                                 }
                                 .padding(.horizontal, 16)
-                                .padding(.vertical, 14)
-                                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                                .foregroundStyle(isRec ? AppTheme.primaryButtonForeground : .primary)
-                                .background(
-                                    isRec ? AppTheme.primaryButtonBackground : AppTheme.surfaceBackground,
-                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(isRec ? Color.clear : AppTheme.hairline, lineWidth: 1)
-                                )
+                                .padding(.vertical, 12)
+
+                                Divider().padding(.leading, 16)
+
+                                ForEach(Array(steps.enumerated()), id: \.offset) { idx, step in
+                                    let isChecked = checkedSteps.contains(idx)
+                                    Button {
+                                        Haptics.light()
+                                        if isChecked {
+                                            checkedSteps.remove(idx)
+                                        } else {
+                                            checkedSteps.insert(idx)
+                                        }
+                                    } label: {
+                                        HStack(alignment: .top, spacing: 12) {
+                                            ZStack {
+                                                Circle()
+                                                    .fill(isChecked ? AppTheme.done : Color.clear)
+                                                    .frame(width: 22, height: 22)
+                                                Circle()
+                                                    .strokeBorder(
+                                                        isChecked ? AppTheme.done : AppTheme.hairline,
+                                                        lineWidth: 1.5
+                                                    )
+                                                    .frame(width: 22, height: 22)
+                                                if isChecked {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.caption2.weight(.bold))
+                                                        .foregroundStyle(.white)
+                                                }
+                                            }
+                                            .padding(.top, 1)
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                if let stepTarget = step.target, !stepTarget.isEmpty {
+                                                    Text(stepTarget)
+                                                        .font(.caption2.weight(.medium))
+                                                        .foregroundStyle(.tertiary)
+                                                }
+                                                Text(step.instruction)
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(isChecked ? .tertiary : .primary)
+                                                    .strikethrough(isChecked)
+                                                    .multilineTextAlignment(.leading)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 12)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if idx < steps.count - 1 {
+                                        Divider().padding(.leading, 50)
+                                    }
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .disabled(isSending || !store.runner.connected)
+                            .appleContentCard(cornerRadius: 20)
                         }
-                    }
 
-                    // Secondary actions row
-                    if actionKind != .deviceAction {
-                        Button {
-                            Task {
-                                isSending = true
-                                await store.autoSelectOrcaSession(sessionId: target.sessionId, sendNow: true)
-                                isSending = false
-                                dismiss()
+                        // Optional Runnable Commands
+                        if !runnableCommands.isEmpty {
+                            CommandRunnerCard(
+                                sessionId: currentTarget.sessionId,
+                                commands: runnableCommands
+                            ) { formattedResult in
+                                await sendAnswer(formattedResult, for: currentTarget)
                             }
-                        } label: {
-                            Label("Mem0 の記憶で自動選択して送信", systemImage: "sparkles")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(AppTheme.live)
-                        .disabled(isSending || !store.runner.connected)
-                    }
 
-                    HStack(spacing: 10) {
-                        Button {
-                            let sid = target.sessionId
-                            let rid = target.repoId
-                            dismiss()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                onOpenFullChat(sid, rid)
-                            }
-                        } label: {
-                            Label("会話全文を見る", systemImage: "bubble.left.and.bubble.right")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                        // Compact Auto-Test Notice (only when meaningful)
+                        if let at = autoTest, at.status != .idle && at.status != .skipped {
+                            autoTestCard(at, sessionId: currentTarget.sessionId, projectName: currentTarget.projectName)
                         }
-                        .buttonStyle(.bordered)
 
-                        Button(role: .destructive) {
-                            Task { await dismissQuestion() }
-                        } label: {
-                            Label("無視", systemImage: "eye.slash")
-                                .font(.subheadline.weight(.medium))
-                                .frame(minWidth: 88, minHeight: 44)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(isSending)
-                    }
-
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.danger)
-                    }
-
-                    if isLoadingTranscript {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("最新の会話履歴を確認中…")
-                                .font(.caption)
+                        // 3. Lower Stage: Quizlet Numbered Choice Grid (100% Apple Native Tiles)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("回答を選択")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+
+                            if useTwoColumnGrid {
+                                LazyVGrid(
+                                    columns: [
+                                        GridItem(.flexible(), spacing: 10),
+                                        GridItem(.flexible(), spacing: 10),
+                                    ],
+                                    spacing: 10
+                                ) {
+                                    choiceTiles(for: currentTarget)
+                                }
+                            } else {
+                                VStack(spacing: 10) {
+                                    choiceTiles(for: currentTarget)
+                                }
+                            }
+                        }
+
+                        // Quiet Secondary Utility Row
+                        VStack(spacing: 10) {
+                            if actionKind != .deviceAction {
+                                Button {
+                                    Task {
+                                        isSending = true
+                                        await store.autoSelectOrcaSession(
+                                            sessionId: currentTarget.sessionId,
+                                            sendNow: true
+                                        )
+                                        isSending = false
+                                        advanceOrDismiss(removing: currentTarget.sessionId)
+                                    }
+                                } label: {
+                                    Label("Mem0 の記憶で自動選択", systemImage: "cpu")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(AppTheme.accent)
+                                .disabled(isSending || !store.runner.connected)
+                            }
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    let sid = currentTarget.sessionId
+                                    let rid = currentTarget.repoId
+                                    dismiss()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                        onOpenFullChat(sid, rid)
+                                    }
+                                } label: {
+                                    Label("会話全文", systemImage: "bubble.left.and.bubble.right")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                }
+                                .buttonStyle(.bordered)
+
+                                Button {
+                                    Task { await runAutoTestNow(sessionId: currentTarget.sessionId, projectName: currentTarget.projectName) }
+                                } label: {
+                                    if isTesting {
+                                        ProgressView().controlSize(.small)
+                                            .frame(minWidth: 74, minHeight: 42)
+                                    } else {
+                                        Label("テスト", systemImage: "flask")
+                                            .font(.subheadline.weight(.medium))
+                                            .frame(minWidth: 74, minHeight: 42)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(isTesting || !store.runner.connected)
+
+                                Button(role: .destructive) {
+                                    Task { await dismissQuestion(currentTarget) }
+                                } label: {
+                                    Text("スキップ")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(minWidth: 74, minHeight: 42)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(isSending)
+                            }
+                        }
+
+                        if let errorMessage {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.danger)
                         }
                     }
+                    .padding(16)
+                    .padding(.bottom, 12)
                 }
-                .padding(16)
-            }
-            .background(AppTheme.groupedBackground)
-            .safeAreaInset(edge: .bottom) {
-                // Keyboard-docked custom reply bar
-                HStack(alignment: .bottom, spacing: 10) {
-                    TextField("別の言葉で返信…", text: $customReply, axis: .vertical)
-                        .lineLimit(1 ... 4)
-                        .font(.body)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .stroke(AppTheme.hairline.opacity(0.6), lineWidth: 1)
-                        )
-                        .disabled(isSending || !store.runner.connected)
+                .background(AppTheme.groupedBackground)
+                .safeAreaInset(edge: .bottom) {
+                    // 4. Floating Liquid Glass Custom Reply Capsule Dock
+                    HStack(alignment: .bottom, spacing: 10) {
+                        TextField("別の言葉で回答…", text: $customReply, axis: .vertical)
+                            .lineLimit(1 ... 4)
+                            .font(.body)
+                            .padding(.leading, 14)
+                            .padding(.vertical, 10)
+                            .disabled(isSending || !store.runner.connected)
 
-                    Button {
-                        Task { await sendAnswer(customReply) }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 36))
-                            .foregroundStyle(canSendCustom ? AppTheme.alert : Color.secondary.opacity(0.35))
-                            .background(
-                                Circle()
-                                    .fill(canSendCustom ? AppTheme.alertInk : Color.clear)
-                                    .padding(4)
-                            )
+                        Button {
+                            Task { await sendAnswer(customReply, for: currentTarget) }
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 34))
+                                .foregroundStyle(canSendCustom ? AppTheme.accent : Color.secondary.opacity(0.32))
+                        }
+                        .frame(width: 40, height: 40)
+                        .padding(.trailing, 4)
+                        .padding(.bottom, 2)
+                        .disabled(!canSendCustom)
+                        .accessibilityLabel("回答を送信")
                     }
-                    .frame(width: 44, height: 44)
-                    .disabled(!canSendCustom)
-                    .accessibilityLabel("回答を送信")
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), prominent: true)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.regularMaterial)
-                .overlay(alignment: .top) {
-                    Divider()
+                .navigationTitle("要対応")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("閉じる") { dismiss() }
+                    }
+                }
+                .task(id: currentTarget.sessionId) {
+                    resetTransientState()
+                    await fetchLatestTranscript(sessionId: currentTarget.sessionId)
+                }
+            } else {
+                ContentUnavailableView(
+                    "すべての要対応を完了しました",
+                    systemImage: "checkmark.circle.fill"
+                )
+                .onAppear {
+                    dismiss()
                 }
             }
-            .navigationTitle("要対応")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("閉じる") { dismiss() }
-                }
-            }
-            .task {
-                await fetchLatestTranscript()
+        }
+    }
+
+    @ViewBuilder
+    private func choiceTiles(for currentTarget: QuestionSheetTarget) -> some View {
+        ForEach(Array(options.enumerated()), id: \.offset) { idx, opt in
+            AppleChoiceTile(
+                number: idx + 1,
+                title: opt.label,
+                badgeLabel: opt.recommended == true ? "推奨" : nil,
+                isSelected: selectedOptionIndex == idx,
+                isRecommended: opt.recommended == true,
+                isLoading: isSending && selectedOptionIndex == idx,
+                disabled: isSending || !store.runner.connected
+            ) {
+                selectedOptionIndex = idx
+                Task { await sendAnswer(opt.value, for: currentTarget) }
             }
         }
     }
@@ -422,144 +506,148 @@ struct QuestionActionSheet: View {
         !customReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSending && store.runner.connected
     }
 
-    @ViewBuilder
-    private var autoTestCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func autoTestCard(_ at: AutoTestResult, sessionId: String, projectName: String) -> some View {
+        let badge = StatusMeta.autoTestBadge(at)
+        let tint: Color = {
+            switch at.status {
+            case .passed: return AppTheme.done
+            case .bugFound, .error: return AppTheme.danger
+            default: return AppTheme.live
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                if let at = autoTest {
-                    let badge = StatusMeta.autoTestBadge(at)
-                    Image(systemName: at.status == .passed ? "checkmark.seal.fill" : (at.status == .bugFound || at.status == .error ? "exclamationmark.triangle.fill" : "flask.fill"))
-                        .foregroundStyle(at.status == .passed ? AppTheme.done : (at.status == .bugFound || at.status == .error ? AppTheme.danger : AppTheme.live))
-                    Text(badge?.label ?? "自動テスト")
-                        .font(.subheadline.weight(.semibold))
-                    if !at.updatedAt.isEmpty {
-                        Text(DateFormatting.shortTime(fromISO: at.updatedAt))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Image(systemName: "flask")
-                        .foregroundStyle(.secondary)
-                    Text("自動テスト未実行")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-
+                Image(systemName: at.status == .passed ? "checkmark.circle.fill" : (at.status == .bugFound || at.status == .error ? "exclamationmark.triangle.fill" : "flask.fill"))
+                    .foregroundStyle(tint)
+                Text(badge?.label ?? "自動テスト")
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
-
-                Button {
-                    Task { await runAutoTestNow() }
-                } label: {
-                    if isTesting {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("再テスト", systemImage: "play.fill")
-                            .font(.caption.weight(.semibold))
-                    }
+                if !at.updatedAt.isEmpty {
+                    Text(DateFormatting.shortTime(fromISO: at.updatedAt))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isTesting || !store.runner.connected)
             }
 
-            if let at = autoTest {
-                if !at.summary.isEmpty {
-                    Text(at.summary)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !at.bugs.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(at.bugs) { bug in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text("•")
-                                    .foregroundStyle(AppTheme.danger)
-                                Text("\(bug.title): \(bug.detail)")
-                                    .font(.caption)
-                                    .foregroundStyle(.primary)
-                            }
-                        }
+            if !at.summary.isEmpty {
+                Text(at.summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !at.bugs.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(at.bugs) { bug in
+                        Text("・\(bug.title): \(bug.detail)")
+                            .font(.caption)
+                            .foregroundStyle(.primary)
                     }
-                    .padding(.top, 2)
                 }
+                .padding(.top, 2)
             }
         }
         .padding(14)
-        .background(autoTestBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            at.status == .bugFound || at.status == .error
+                ? AppTheme.dangerSurface
+                : (at.status == .passed ? AppTheme.doneSurface : AppTheme.surfaceBackground),
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
     }
 
-    private var autoTestBackground: Color {
-        guard let st = autoTest?.status else { return AppTheme.surfaceBackground }
-        switch st {
-        case .passed: return AppTheme.doneSurface
-        case .bugFound, .error: return AppTheme.dangerSurface
-        default: return AppTheme.surfaceBackground
+    private func resetTransientState() {
+        transcript = nil
+        manualAction = nil
+        manualAutoTest = nil
+        checkedSteps = []
+        customReply = ""
+        selectedOptionIndex = nil
+        errorMessage = nil
+    }
+
+    private func stepQueue(by delta: Int) {
+        guard remainingTargets.count > 1 else { return }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            currentIndex = (currentIndex + delta + remainingTargets.count) % remainingTargets.count
         }
     }
 
-    private func fetchLatestTranscript() async {
+    private func advanceOrDismiss(removing sessionId: String) {
+        remainingTargets.removeAll { $0.sessionId == sessionId }
+        if remainingTargets.isEmpty {
+            dismiss()
+        } else {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                currentIndex = min(currentIndex, remainingTargets.count - 1)
+            }
+        }
+    }
+
+    private func fetchLatestTranscript(sessionId: String) async {
         guard store.runner.connected else { return }
         isLoadingTranscript = true
         defer { isLoadingTranscript = false }
-        if let res = try? await store.api.readOrcaSession(sessionId: target.sessionId, limit: 12) {
+        if let res = try? await store.api.readOrcaSession(sessionId: sessionId, limit: 12) {
             transcript = res
         }
     }
 
-    private func analyzeNow() async {
+    private func analyzeNow(sessionId: String) async {
         guard !isAnalyzing else { return }
         isAnalyzing = true
         defer { isAnalyzing = false }
         do {
-            if let plan = try await store.api.analyzeOrcaSession(sessionId: target.sessionId) {
+            if let plan = try await store.api.analyzeOrcaSession(sessionId: sessionId) {
                 manualAction = plan
                 Haptics.light()
-                store.showToast("ローカル LLM でアクションを整理しました", kind: .info)
+                store.showToast("ローカル LLM で内容を整理しました", kind: .info)
             }
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func runAutoTestNow() async {
+    private func runAutoTestNow(sessionId: String, projectName: String) async {
         guard !isTesting else { return }
         isTesting = true
         defer { isTesting = false }
-        if let result = await store.runAutoTest(sessionId: target.sessionId, projectName: target.projectName) {
+        if let result = await store.runAutoTest(sessionId: sessionId, projectName: projectName) {
             manualAutoTest = result
         }
     }
 
-    private func sendAnswer(_ text: String) async {
+    private func sendAnswer(_ text: String, for currentTarget: QuestionSheetTarget) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return }
         isSending = true
         errorMessage = nil
         defer { isSending = false }
-        let replyTarget = transcript?.replyTarget ?? target.replyTarget ?? "orca_session_id:\(target.sessionId)"
+        let replyTarget = transcript?.replyTarget ?? currentTarget.replyTarget ?? "orca_session_id:\(currentTarget.sessionId)"
         do {
             try await store.replyOrcaSession(
-                sessionId: target.sessionId,
+                sessionId: currentTarget.sessionId,
                 message: trimmed,
                 target: replyTarget,
-                projectName: target.projectName
+                projectName: currentTarget.projectName
             )
             customReply = ""
-            dismiss()
+            selectedOptionIndex = nil
+            advanceOrDismiss(removing: currentTarget.sessionId)
         } catch {
+            selectedOptionIndex = nil
             Haptics.error()
             errorMessage = error.localizedDescription
         }
     }
 
-    private func dismissQuestion() async {
-        if let taskId = target.taskId {
+    private func dismissQuestion(_ currentTarget: QuestionSheetTarget) async {
+        if let taskId = currentTarget.taskId {
             await store.dismissTaskQuestion(id: taskId)
         } else {
-            await store.dismissOrcaSession(sessionId: target.sessionId)
+            await store.dismissOrcaSession(sessionId: currentTarget.sessionId)
         }
-        dismiss()
+        advanceOrDismiss(removing: currentTarget.sessionId)
     }
 }

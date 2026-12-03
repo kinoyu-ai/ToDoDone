@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Quiet status banner shown ONLY when server or Runner is degraded.
-/// Keeps the canvas spotless when everything is healthy.
+/// Calm Apple status banner shown only when server or Runner is offline.
 struct ConnectionBannerView: View {
     let connectionError: String?
     let wsConnected: Bool
@@ -15,7 +14,6 @@ struct ConnectionBannerView: View {
             banner(
                 icon: "wifi.exclamationmark",
                 tint: AppTheme.danger,
-                bg: AppTheme.dangerSurface,
                 title: "サーバーに接続できません",
                 detail: "\(activeURL)\n\(connectionError)",
                 actionTitle: "接続設定",
@@ -26,10 +24,9 @@ struct ConnectionBannerView: View {
         } else if !runner.connected {
             banner(
                 icon: "desktopcomputer.trianglebadge.exclamationmark",
-                tint: AppTheme.alertBorder,
-                bg: AppTheme.alertSurface,
-                title: "Windows Runner (TUF01) がオフラインです",
-                detail: "メモの登録は可能ですが、Orca 実行・自動テストは Runner 接続後に再開します。",
+                tint: AppTheme.alert,
+                title: "TUF01 Runner がオフラインです",
+                detail: "メモの登録は可能ですが、Orca 実行・自動テストは接続後に再開します。",
                 actionTitle: "更新",
                 action: onRetry,
                 secondaryTitle: nil,
@@ -41,7 +38,6 @@ struct ConnectionBannerView: View {
     private func banner(
         icon: String,
         tint: Color,
-        bg: Color,
         title: String,
         detail: String,
         actionTitle: String,
@@ -49,7 +45,7 @@ struct ConnectionBannerView: View {
         secondaryTitle: String?,
         secondaryAction: (() -> Void)?
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: icon)
                     .font(.body.weight(.semibold))
@@ -67,16 +63,14 @@ struct ConnectionBannerView: View {
                 Button(actionTitle, action: action)
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.primaryButtonBackground)
-                    .foregroundStyle(AppTheme.primaryButtonForeground)
+                    .tint(AppTheme.accent)
                 if let secondaryTitle, let secondaryAction {
                     Button(secondaryTitle, action: secondaryAction)
-                        .font(.caption.weight(.semibold))
+                        .font(.caption.weight(.medium))
                         .buttonStyle(.bordered)
                 }
             }
         }
-        .padding(.vertical, 6)
-        .listRowBackground(bg)
+        .padding(.vertical, 4)
     }
 }

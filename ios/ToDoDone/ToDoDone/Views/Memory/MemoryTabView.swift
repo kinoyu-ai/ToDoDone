@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Mem0 semantic memory browser with native `.searchable` query, swipe-to-delete, and add sheet.
+/// Clean Apple Native Mem0 memory browser.
 struct MemoryTabView: View {
     @Environment(AppStore.self) private var store
 
@@ -12,12 +12,10 @@ struct MemoryTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Mem0 Engine Status Row
                 Section {
                     statusRow
                 }
 
-                // Memory List
                 if store.isLoadingMemories && store.memories.isEmpty {
                     Section {
                         HStack {
@@ -38,7 +36,7 @@ struct MemoryTabView: View {
                         } description: {
                             Text(
                                 activeQuery.isEmpty
-                                    ? "メモ登録・質問への回答・自動テスト知見が裏で自動学習されます。右上の ＋ から好みや前提を手動登録することもできます。"
+                                    ? "日々の操作や対話から自動学習されます。右上の ＋ から手動登録もできます。"
                                     : "別のキーワードで意味検索してみてください。"
                             )
                         } actions: {
@@ -47,8 +45,7 @@ struct MemoryTabView: View {
                                     showAddSheet = true
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(AppTheme.primaryButtonBackground)
-                                .foregroundStyle(AppTheme.primaryButtonForeground)
+                                .tint(AppTheme.accent)
                             }
                         }
                         .padding(.vertical, 16)
@@ -74,7 +71,7 @@ struct MemoryTabView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $searchQuery, prompt: "意味検索（例: iPadのUI方針、テスト方法）")
+            .searchable(text: $searchQuery, prompt: "意味検索（例: UI方針、テスト）")
             .onSubmit(of: .search) {
                 activeQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 Task { await store.loadMemories(query: activeQuery) }
@@ -157,12 +154,12 @@ struct MemoryTabView: View {
                 .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("\(health?.totalMemories ?? store.memories.count) 件")
-                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
 
             if let h = health, h.ok {
-                Text("LLM: \(h.llmModel ?? "auto") · Embed: \(shortModelName(h.embedderModel))")
+                Text("\(h.llmModel ?? "auto") · \(shortModelName(h.embedderModel))")
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -170,17 +167,18 @@ struct MemoryTabView: View {
                 HStack {
                     if store.autonomy.distillation.running {
                         ProgressView().controlSize(.small)
-                        Text("過去対話を蒸留中… (\(store.autonomy.distillation.processedCount)件)")
+                        Text("対話を蒸留中… (\(store.autonomy.distillation.processedCount)件)")
                             .font(.caption)
-                            .foregroundStyle(AppTheme.live)
+                            .foregroundStyle(AppTheme.accent)
                     } else {
                         Button {
                             Task { await store.triggerDistillation(force: false) }
                         } label: {
-                            Label("Orca / Antigravity 対話を蒸留", systemImage: "sparkles")
-                                .font(.caption.weight(.semibold))
+                            Label("過去対話を蒸留", systemImage: "brain")
+                                .font(.caption.weight(.medium))
                         }
                         .buttonStyle(.bordered)
+                        .tint(AppTheme.accent)
                         .disabled(!store.runner.connected)
                     }
                     Spacer()
@@ -196,7 +194,7 @@ struct MemoryTabView: View {
     }
 
     private func memoryRow(_ item: Mem0MemoryItem) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(item.memory)
                 .font(.body)
                 .textSelection(.enabled)
@@ -204,16 +202,19 @@ struct MemoryTabView: View {
 
             HStack(spacing: 6) {
                 if let proj = item.projectName, !proj.isEmpty {
-                    ProjectTag(name: proj)
+                    Text(proj)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
                 if let cat = item.categoryLabel {
-                    StatusPill(text: cat, tone: .live)
-                }
-                if let src = item.sourceLabel {
-                    StatusPill(text: src, tone: .neutral)
+                    Text(cat)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.accent)
                 }
                 if let score = item.score {
-                    StatusPill(text: "関連 \(Int(round(score * 100)))%", tone: .live, monospaced: true)
+                    Text("関連 \(Int(round(score * 100)))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(AppTheme.done)
                 }
                 Spacer()
                 if let created = item.createdAt, !created.isEmpty {

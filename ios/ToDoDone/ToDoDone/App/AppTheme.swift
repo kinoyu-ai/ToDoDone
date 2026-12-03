@@ -3,73 +3,76 @@ import SwiftUI
 import UIKit
 #endif
 
-/// `todoo` Live Gate color system adapted to iOS semantic Light/Dark appearance.
-/// Signal Yellow (#FFD400) is strictly reserved for human-actionable `?` alerts;
-/// Cobalt marks live autonomous AI work; Deep Teal marks verified completion.
+/// Pure Apple Native + Liquid Glass design tokens for `todoo`.
+/// Strictly follows Apple HIG:
+/// - Content Layer uses calm Apple system grouped surfaces for effortless readability.
+/// - Control Layer (floating buttons, toolbars, reply docks, toasts) uses Liquid Glass
+///   with automatic native iOS 26 `.glassEffect` when built with the iOS 26 SDK and
+///   an optical multi-layered specular material fallback on iOS 17–18.
 enum AppTheme {
-    // MARK: - Adaptive Brand & Semantic Accents
+    // MARK: - Apple System Semantic Accents
 
-    /// Signature signal yellow for `?` questions and human-action alerts (13.8:1 contrast with alertInk).
-    static let alert = Color(red: 1.0, green: 0.831, blue: 0.0) // #FFD400
-    static let alertInk = Color(red: 0.043, green: 0.051, blue: 0.063) // #0B0D10
+    /// Primary interactive accent (Apple System Blue).
+    static let accent = Color(uiColor: .systemBlue)
+
+    static let accentSurface = adaptive(
+        light: UIColor.systemBlue.withAlphaComponent(0.10),
+        dark: UIColor.systemBlue.withAlphaComponent(0.18)
+    )
+
+    static let accentBorder = adaptive(
+        light: UIColor.systemBlue.withAlphaComponent(0.28),
+        dark: UIColor.systemBlue.withAlphaComponent(0.42)
+    )
+
+    /// Calm Apple System Orange for human-actionable `?` questions and approvals.
+    static let alert = Color(uiColor: .systemOrange)
+    static let alertInk = Color.white
 
     static let alertSurface = adaptive(
-        light: UIColor(red: 1.0, green: 0.984, blue: 0.922, alpha: 1), // #FFFBEB
-        dark: UIColor(red: 0.145, green: 0.125, blue: 0.055, alpha: 1) // #25200E
+        light: UIColor.systemOrange.withAlphaComponent(0.10),
+        dark: UIColor.systemOrange.withAlphaComponent(0.16)
     )
 
     static let alertBorder = adaptive(
-        light: UIColor(red: 0.851, green: 0.655, blue: 0.0, alpha: 1), // #D9A700
-        dark: UIColor(red: 0.761, green: 0.600, blue: 0.0, alpha: 1) // #C29900
+        light: UIColor.systemOrange.withAlphaComponent(0.32),
+        dark: UIColor.systemOrange.withAlphaComponent(0.42)
     )
 
-    /// Live autonomous execution (SPEC, BUILD, TEST, CHECK, working agent).
-    static let live = adaptive(
-        light: UIColor(red: 0.114, green: 0.306, blue: 0.847, alpha: 1), // #1D4ED8
-        dark: UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1) // #60A5FA
-    )
+    /// Live autonomous progress (Apple System Blue).
+    static let live = Color(uiColor: .systemBlue)
 
     static let liveSurface = adaptive(
-        light: UIColor(red: 0.114, green: 0.306, blue: 0.847, alpha: 0.10),
-        dark: UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 0.16)
+        light: UIColor.systemBlue.withAlphaComponent(0.10),
+        dark: UIColor.systemBlue.withAlphaComponent(0.18)
     )
 
-    /// Verified completion / test pass.
-    static let done = adaptive(
-        light: UIColor(red: 0.051, green: 0.478, blue: 0.373, alpha: 1), // #0D7A5F
-        dark: UIColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1) // #34D399
-    )
+    /// Verified completion / passing tests (Apple System Green).
+    static let done = Color(uiColor: .systemGreen)
 
     static let doneSurface = adaptive(
-        light: UIColor(red: 0.051, green: 0.478, blue: 0.373, alpha: 0.10),
-        dark: UIColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 0.15)
+        light: UIColor.systemGreen.withAlphaComponent(0.12),
+        dark: UIColor.systemGreen.withAlphaComponent(0.18)
     )
 
-    /// Bugs / errors / stop states.
-    static let danger = adaptive(
-        light: UIColor(red: 0.725, green: 0.110, blue: 0.110, alpha: 1), // #B91C1C
-        dark: UIColor(red: 0.973, green: 0.443, blue: 0.443, alpha: 1) // #F87171
-    )
+    /// Bugs / errors / destructive states (Apple System Red).
+    static let danger = Color(uiColor: .systemRed)
 
     static let dangerSurface = adaptive(
-        light: UIColor(red: 0.725, green: 0.110, blue: 0.110, alpha: 0.10),
-        dark: UIColor(red: 0.973, green: 0.443, blue: 0.443, alpha: 0.15)
+        light: UIColor.systemRed.withAlphaComponent(0.10),
+        dark: UIColor.systemRed.withAlphaComponent(0.18)
     )
 
-    /// Primary button ink (high-contrast monochrome CTA matching Live Gate).
-    static let primaryButtonBackground = adaptive(
-        light: UIColor(red: 0.043, green: 0.051, blue: 0.063, alpha: 1), // #0B0D10
-        dark: UIColor(red: 0.957, green: 0.961, blue: 0.969, alpha: 1) // #F4F5F7
-    )
+    /// Primary CTA button colors (Apple System Blue).
+    static let primaryButtonBackground = Color(uiColor: .systemBlue)
+    static let primaryButtonForeground = Color.white
 
-    static let primaryButtonForeground = adaptive(
-        light: UIColor.white,
-        dark: UIColor(red: 0.043, green: 0.051, blue: 0.063, alpha: 1)
-    )
+    // MARK: - Apple System Grouped Surfaces & Separators
 
-    static let subtleFill = Color(uiColor: .tertiarySystemFill)
     static let groupedBackground = Color(uiColor: .systemGroupedBackground)
     static let surfaceBackground = Color(uiColor: .secondarySystemGroupedBackground)
+    static let secondarySurface = Color(uiColor: .tertiarySystemGroupedBackground)
+    static let subtleFill = Color(uiColor: .tertiarySystemFill)
     static let hairline = Color(uiColor: .separator)
 
     private static func adaptive(light: UIColor, dark: UIColor) -> Color {
@@ -78,6 +81,117 @@ enum AppTheme {
         })
     }
 }
+
+// MARK: - Apple Liquid Glass Material Modifier
+
+struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let interactive: Bool
+    let prominent: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(AppTheme.surfaceBackground, in: shape)
+                .overlay(
+                    shape.strokeBorder(AppTheme.hairline.opacity(0.5), lineWidth: 0.75)
+                )
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content
+                    .glassEffect(
+                        interactive ? .regular.interactive() : .regular,
+                        in: shape
+                    )
+            } else {
+                fallbackGlass(content)
+            }
+            #else
+            fallbackGlass(content)
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func fallbackGlass(_ content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        content
+            .background {
+                ZStack {
+                    shape.fill(prominent ? .regularMaterial : .ultraThinMaterial)
+                    shape.fill(
+                        LinearGradient(
+                            colors: isDark
+                                ? [Color.white.opacity(0.11), Color.white.opacity(0.02)]
+                                : [Color.white.opacity(0.55), Color.white.opacity(0.18)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: isDark
+                            ? [
+                                Color.white.opacity(0.28),
+                                Color.white.opacity(0.06),
+                                Color.white.opacity(0.14),
+                            ]
+                            : [
+                                Color.white.opacity(0.92),
+                                Color.white.opacity(0.25),
+                                Color.white.opacity(0.55),
+                            ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.85
+                )
+            }
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.42 : 0.10),
+                radius: prominent ? 18 : 12,
+                x: 0,
+                y: prominent ? 8 : 5
+            )
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.22 : 0.04),
+                radius: 2,
+                x: 0,
+                y: 1
+            )
+    }
+}
+
+extension View {
+    /// Applies Apple Liquid Glass to floating navigation controls, capsules, and reply docks.
+    /// Do not apply to scrolling content rows (per Apple HIG).
+    func liquidGlass<S: InsettableShape>(
+        in shape: S,
+        interactive: Bool = false,
+        prominent: Bool = false
+    ) -> some View {
+        modifier(LiquidGlassModifier(shape: shape, interactive: interactive, prominent: prominent))
+    }
+
+    /// Clean Apple elevated content card (solid grouped surface with subtle ambient lift).
+    func appleContentCard(cornerRadius: CGFloat = 20) -> some View {
+        self
+            .background(
+                AppTheme.surfaceBackground,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .shadow(color: Color.black.opacity(0.04), radius: 10, x: 0, y: 3)
+    }
+}
+
+// MARK: - Appearance Mode
 
 enum AppAppearance: String, CaseIterable, Identifiable {
     case system
@@ -103,7 +217,14 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Haptics
+
 enum Haptics {
+    @MainActor
+    static func tap() {
+        light()
+    }
+
     @MainActor
     static func light() {
         #if canImport(UIKit)

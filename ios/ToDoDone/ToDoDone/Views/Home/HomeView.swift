@@ -6,9 +6,8 @@ enum HomeRoute: Hashable {
     case orcaProject(repoId: String)
 }
 
-/// One-handed Focus-First Home screen:
-/// Priority-ordered sections (`要対応 ?` -> `進行中` -> `メモ・完了` -> `待機中のプロジェクト`),
-/// full swipe gestures, native `.searchable` and `.refreshable`, plus a thumb-reachable `+` compose button.
+/// Pure Apple Native Home screen with Liquid Glass floating controls
+/// and 1-tap launch into the Quizlet-layout Apple Question Deck.
 struct HomeView: View {
     @Environment(AppStore.self) private var store
     @Binding var selectedTab: AppTab
@@ -18,7 +17,7 @@ struct HomeView: View {
     @State private var showDoneItems = true
     @State private var showIdleProjects = false
     @State private var isQuickCaptureOpen = false
-    @State private var activeQuestion: QuestionSheetTarget?
+    @State private var activeQuestionDeck: QuestionDeckPayload?
     @State private var activeInboxQuestion: OrcaInboxQuestion?
     @State private var taskPendingDelete: TodooTask?
 
@@ -41,11 +40,14 @@ struct HomeView: View {
         filteredInbox.isEmpty && filteredQuestions.isEmpty && filteredActive.isEmpty && filteredOthers.isEmpty
     }
 
+    private var answerableTargets: [QuestionSheetTarget] {
+        filteredQuestions.compactMap(makeQuestionTarget)
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             ZStack(alignment: .bottomTrailing) {
                 List {
-                    // Only visible when server or Runner is offline
                     if store.connectionError != nil || !store.runner.connected {
                         Section {
                             ConnectionBannerView(
@@ -59,9 +61,44 @@ struct HomeView: View {
                         }
                     }
 
-                    // 1. Human Action Needed (`?`) — Signal Yellow priority queue
+                    // 1. Human Action Needed (`?`)
                     if !filteredInbox.isEmpty || !filteredQuestions.isEmpty {
                         Section {
+                            if answerableTargets.count > 1 {
+                                Button {
+                                    Haptics.light()
+                                    activeQuestionDeck = QuestionDeckPayload(
+                                        targets: answerableTargets,
+                                        initialIndex: 0
+                                    )
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ZStack {
+                                            Circle()
+                                                .fill(AppTheme.accentSurface)
+                                                .frame(width: 34, height: 34)
+                                            Image(systemName: "rectangle.stack.fill")
+                                                .font(.footnote.weight(.semibold))
+                                                .foregroundStyle(AppTheme.accent)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("まとめて回答する")
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            Text("\(answerableTargets.count) 件の質問を順に選択")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .padding(.vertical, 3)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
                             ForEach(filteredInbox) { inbox in
                                 Button {
                                     activeInboxQuestion = inbox
@@ -69,20 +106,19 @@ struct HomeView: View {
                                     inboxRow(inbox)
                                 }
                                 .buttonStyle(.plain)
-                                .listRowBackground(AppTheme.alertSurface)
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                     Button {
                                         activeInboxQuestion = inbox
                                     } label: {
                                         Label("答える", systemImage: "arrowshape.turn.up.left.fill")
                                     }
-                                    .tint(AppTheme.alertBorder)
+                                    .tint(AppTheme.accent)
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
                                         Task { await store.dismissOrcaInbox(messageId: inbox.id) }
                                     } label: {
-                                        Label("無視", systemImage: "eye.slash")
+                                        Label("スキップ", systemImage: "eye.slash")
                                     }
                                 }
                             }
@@ -97,27 +133,26 @@ struct HomeView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
-                                .listRowBackground(AppTheme.alertSurface)
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                     Button {
                                         openQuestionSheet(for: row)
                                     } label: {
-                                        Label("答える", systemImage: "questionmark.bubble.fill")
+                                        Label("回答", systemImage: "questionmark.bubble.fill")
                                     }
-                                    .tint(AppTheme.alertBorder)
+                                    .tint(AppTheme.accent)
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
                                         Task { await dismissRowQuestion(row) }
                                     } label: {
-                                        Label("無視", systemImage: "eye.slash")
+                                        Label("スキップ", systemImage: "eye.slash")
                                     }
                                 }
                                 .contextMenu {
                                     Button {
                                         openQuestionSheet(for: row)
                                     } label: {
-                                        Label("質問に答える", systemImage: "questionmark.bubble")
+                                        Label("質問に回答", systemImage: "questionmark.bubble")
                                     }
                                     Button {
                                         navigateToDetail(for: row)
@@ -137,21 +172,16 @@ struct HomeView: View {
                                     Button(role: .destructive) {
                                         Task { await dismissRowQuestion(row) }
                                     } label: {
-                                        Label("質問を無視", systemImage: "eye.slash")
+                                        Label("スキップ", systemImage: "eye.slash")
                                     }
                                 }
                             }
                         } header: {
                             HStack(spacing: 6) {
-                                Text("要対応")
-                                    .font(.footnote.weight(.bold))
-                                    .foregroundStyle(.primary)
-                                Text("\(filteredInbox.count + filteredQuestions.count)")
-                                    .font(.caption2.weight(.bold).monospacedDigit())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(AppTheme.alert, in: Capsule())
-                                    .foregroundStyle(AppTheme.alertInk)
+                                Circle()
+                                    .fill(AppTheme.alert)
+                                    .frame(width: 7, height: 7)
+                                Text("要対応 (\(filteredInbox.count + filteredQuestions.count))")
                             }
                         }
                     }
@@ -184,7 +214,7 @@ struct HomeView: View {
                                         } label: {
                                             Label("再テスト", systemImage: "flask")
                                         }
-                                        .tint(AppTheme.live)
+                                        .tint(AppTheme.accent)
                                     }
                                 }
                             }
@@ -217,7 +247,7 @@ struct HomeView: View {
                                             } label: {
                                                 Label("再実行", systemImage: "play.fill")
                                             }
-                                            .tint(AppTheme.live)
+                                            .tint(AppTheme.accent)
                                         } else {
                                             Button {
                                                 Task { await store.markTaskDone(id: task.id) }
@@ -234,7 +264,7 @@ struct HomeView: View {
                                         } label: {
                                             Label("再テスト", systemImage: "flask")
                                         }
-                                        .tint(AppTheme.live)
+                                        .tint(AppTheme.accent)
                                     }
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -264,18 +294,17 @@ struct HomeView: View {
                         }
                     }
 
-                    // Empty state
                     if isCompletelyEmpty && !store.isBootstrapping {
                         Section {
                             ContentUnavailableView {
                                 Label(
-                                    searchText.isEmpty ? "いまのメモはありません" : "一致する項目がありません",
+                                    searchText.isEmpty ? "メモはまだありません" : "一致する項目がありません",
                                     systemImage: searchText.isEmpty ? "note.text.badge.plus" : "magnifyingglass"
                                 )
                             } description: {
                                 Text(
                                     searchText.isEmpty
-                                        ? "右下の ＋ ボタンからアイデアを1行メモすると、仕様作成から制作・自動テストまで進みます。"
+                                        ? "右下の ＋ からアイデアを1行メモすると、仕様作成から制作・自動テストまで自動で進みます。"
                                         : "別のキーワードで検索してみてください。"
                                 )
                             }
@@ -284,7 +313,7 @@ struct HomeView: View {
                         .listRowBackground(Color.clear)
                     }
 
-                    // 4. Collapsible Idle Orca Projects (stays quiet until needed)
+                    // 4. Collapsible Idle Orca Projects
                     if !board.idleProjects.isEmpty {
                         Section {
                             DisclosureGroup(isExpanded: $showIdleProjects) {
@@ -293,8 +322,8 @@ struct HomeView: View {
                                         path.append(HomeRoute.orcaProject(repoId: proj.repoId))
                                     } label: {
                                         HStack(spacing: 10) {
-                                            Image(systemName: "folder")
-                                                .foregroundStyle(.secondary)
+                                            Image(systemName: "folder.fill")
+                                                .foregroundStyle(AppTheme.accent)
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(proj.name)
                                                     .font(.subheadline.weight(.medium))
@@ -315,9 +344,9 @@ struct HomeView: View {
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "square.stack.3d.up")
+                                    Image(systemName: "folder")
                                         .foregroundStyle(.secondary)
-                                    Text("待機中の Orca プロジェクト")
+                                    Text("待機中のプロジェクト")
                                         .font(.subheadline.weight(.medium))
                                     Spacer()
                                     Text("\(board.idleProjects.count)")
@@ -328,9 +357,8 @@ struct HomeView: View {
                         }
                     }
 
-                    // Bottom breathing room for the floating `+` button
                     Color.clear
-                        .frame(height: 68)
+                        .frame(height: 76)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
@@ -340,20 +368,20 @@ struct HomeView: View {
                     await store.refreshAll()
                 }
 
-                // Thumb-reachable floating `+` Quick Capture button
+                // Floating Apple Liquid Glass `+` Compose Control
                 Button {
                     Haptics.medium()
                     isQuickCaptureOpen = true
                 } label: {
                     Image(systemName: "plus")
                         .font(.title2.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryButtonForeground)
-                        .frame(width: 56, height: 56)
-                        .background(AppTheme.primaryButtonBackground, in: Circle())
-                        .shadow(color: Color.black.opacity(0.22), radius: 10, x: 0, y: 5)
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(width: 58, height: 58)
+                        .liquidGlass(in: Circle(), interactive: true, prominent: true)
                 }
+                .buttonStyle(.plain)
                 .padding(.trailing, 20)
-                .padding(.bottom, 16)
+                .padding(.bottom, 18)
                 .accessibilityLabel("新しいメモを追加")
             }
             .navigationTitle("todoo")
@@ -367,7 +395,7 @@ struct HomeView: View {
                         Task { await store.toggleAutoDetect() }
                     } label: {
                         Image(systemName: store.settings.autoDetectEnabled ? "bolt.fill" : "bolt.slash")
-                            .foregroundStyle(store.settings.autoDetectEnabled ? AppTheme.done : .secondary)
+                            .foregroundStyle(store.settings.autoDetectEnabled ? AppTheme.accent : .secondary)
                     }
                     .accessibilityLabel(store.settings.autoDetectEnabled ? "自動検知オン" : "自動検知オフ")
 
@@ -399,8 +427,11 @@ struct HomeView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(item: $activeQuestion) { q in
-                QuestionActionSheet(target: q) { sessionId, repoId in
+            .sheet(item: $activeQuestionDeck) { deck in
+                QuestionActionSheet(
+                    targets: deck.targets,
+                    initialIndex: deck.initialIndex
+                ) { sessionId, repoId in
                     path.append(HomeRoute.orcaSession(sessionId: sessionId, repoId: repoId))
                 }
                 .presentationDetents([.large])
@@ -445,17 +476,17 @@ struct HomeView: View {
                 LivePulseDot(
                     color: store.connectionError != nil
                         ? AppTheme.danger
-                        : (store.runner.connected && store.wsConnected ? AppTheme.done : AppTheme.alertBorder),
+                        : (store.runner.connected && store.wsConnected ? AppTheme.done : AppTheme.alert),
                     size: 7,
                     animate: store.wsConnected && store.runner.connected
                 )
                 Text(statusPillLabel)
-                    .font(.caption.weight(.semibold).monospaced())
-                    .foregroundStyle(.secondary)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(AppTheme.subtleFill, in: Capsule())
+            .liquidGlass(in: Capsule(), interactive: true)
         }
         .buttonStyle(.plain)
     }
@@ -463,31 +494,31 @@ struct HomeView: View {
     private var statusPillLabel: String {
         if store.connectionError != nil { return "未接続" }
         if store.runner.connected {
-            return store.runner.hostname ?? "ONLINE"
+            return store.runner.hostname ?? "オンライン"
         }
-        return store.wsConnected ? "RUNNER待機" : "接続中…"
+        return store.wsConnected ? "待機中" : "接続中…"
     }
 
     private func inboxRow(_ inbox: OrcaInboxQuestion) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             RowStatusGlyph(kind: .question(isDeviceAction: false))
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(inbox.subject.isEmpty ? "Orca からの質問" : inbox.subject)
                         .font(.body.weight(.semibold))
                         .lineLimit(2)
                     Spacer(minLength: 4)
                     Text(DateFormatting.relativeString(fromISO: inbox.createdAt))
-                        .font(.caption2.monospacedDigit())
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
                 Text(inbox.body)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                StatusPill(text: "インボックス", tone: .alert)
-                    .padding(.top, 1)
+                    .lineLimit(1)
+                Text("インボックス")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(AppTheme.alert)
             }
         }
         .padding(.vertical, 4)
@@ -518,13 +549,9 @@ struct HomeView: View {
         }
     }
 
-    private func openQuestionSheet(for row: BoardRowItem) {
-        guard let sid = row.questionSessionId else {
-            navigateToDetail(for: row)
-            return
-        }
-        Haptics.light()
-        activeQuestion = QuestionSheetTarget(
+    private func makeQuestionTarget(for row: BoardRowItem) -> QuestionSheetTarget? {
+        guard let sid = row.questionSessionId else { return nil }
+        return QuestionSheetTarget(
             sessionId: sid,
             replyTarget: row.questionReplyTarget,
             projectName: row.projectLabel ?? "Orca",
@@ -536,6 +563,20 @@ struct HomeView: View {
             initialCommands: row.agent?.commands ?? row.agent?.humanAction?.commands ?? [],
             fallbackMessage: row.agent?.lastAssistantMessage ?? row.task?.lastError
         )
+    }
+
+    private func openQuestionSheet(for row: BoardRowItem) {
+        guard let target = makeQuestionTarget(for: row) else {
+            navigateToDetail(for: row)
+            return
+        }
+        Haptics.light()
+        let queue = answerableTargets
+        if let idx = queue.firstIndex(where: { $0.sessionId == target.sessionId }) {
+            activeQuestionDeck = QuestionDeckPayload(targets: queue, initialIndex: idx)
+        } else {
+            activeQuestionDeck = QuestionDeckPayload(targets: [target], initialIndex: 0)
+        }
     }
 
     private func navigateToDetail(for row: BoardRowItem) {

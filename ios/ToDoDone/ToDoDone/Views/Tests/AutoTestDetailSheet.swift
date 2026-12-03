@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Detailed breakdown of a session's auto-test result, detected bugs, commands, and 1-tap Re-test.
+/// Clean Apple Native sheet for auto-test details with Liquid Glass bottom bar.
 struct AutoTestDetailSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -25,7 +25,9 @@ struct AutoTestDetailSheet: View {
                             StatusPill(text: badge.label, tone: badge.tone)
                         }
                         if autoTest?.reportedToOrca == true {
-                            StatusPill(text: "Orca へ自動報告済", tone: .neutral)
+                            Text("報告済")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
@@ -49,9 +51,9 @@ struct AutoTestDetailSheet: View {
                                     .foregroundStyle(.tertiary)
                             }
                         }
-                        .padding(14)
+                        .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .appleContentCard(cornerRadius: 20)
 
                         if !at.commandSummary.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -68,13 +70,13 @@ struct AutoTestDetailSheet: View {
                                     }
                                 }
                             }
-                            .padding(14)
-                            .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .padding(16)
+                            .appleContentCard(cornerRadius: 20)
                         }
 
                         if !at.bugs.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
-                                Text("検出されたバグ (\(at.bugs.count)件)")
+                                Text("検出された不具合 (\(at.bugs.count)件)")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(AppTheme.danger)
                                 ForEach(at.bugs) { bug in
@@ -85,15 +87,15 @@ struct AutoTestDetailSheet: View {
                                             .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }
-                                    .padding(12)
+                                    .padding(14)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(AppTheme.dangerSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .background(AppTheme.dangerSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                             }
                         }
                     } else {
                         ContentUnavailableView(
-                            "まだ自動テストが実行されていません",
+                            "自動テスト未実行",
                             systemImage: "flask",
                             description: Text("下の「再テストを実行」から今すぐ検証できます。")
                         )
@@ -104,23 +106,22 @@ struct AutoTestDetailSheet: View {
             }
             .background(AppTheme.groupedBackground)
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 10) {
-                    if let sid = row.questionSessionId {
+                if let sid = row.questionSessionId {
+                    HStack(spacing: 10) {
                         Button {
                             Task { await runRetest(sessionId: sid) }
                         } label: {
                             if isTesting {
                                 ProgressView()
-                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .frame(maxWidth: .infinity, minHeight: 42)
                             } else {
                                 Label("再テストを実行", systemImage: "play.fill")
                                     .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .frame(maxWidth: .infinity, minHeight: 42)
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(AppTheme.primaryButtonBackground)
-                        .foregroundStyle(AppTheme.primaryButtonForeground)
+                        .tint(AppTheme.accent)
                         .disabled(isTesting || !store.runner.connected)
 
                         Button {
@@ -131,16 +132,17 @@ struct AutoTestDetailSheet: View {
                             }
                         } label: {
                             Label("会話", systemImage: "bubble.left.and.bubble.right")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(minWidth: 96, minHeight: 44)
+                                .font(.subheadline.weight(.medium))
+                                .frame(minWidth: 88, minHeight: 42)
                         }
                         .buttonStyle(.bordered)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), prominent: true)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.regularMaterial)
-                .overlay(alignment: .top) { Divider() }
             }
             .navigationTitle("テスト詳細")
             .navigationBarTitleDisplayMode(.inline)

@@ -21,7 +21,7 @@ function renderInline(text: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="font-mono-data rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[0.88em] text-[var(--ink)]"
+          className="font-mono-data rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[0.88em] text-[var(--ink)]"
         >
           {match[1]}
         </code>,
@@ -33,7 +33,7 @@ function renderInline(text: string): React.ReactNode[] {
           href={match[3]}
           target="_blank"
           rel="noopener noreferrer"
-          className="underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--ink)]"
+          className="text-[var(--accent)] underline decoration-[var(--accent-border)] underline-offset-2 hover:opacity-80"
         >
           {match[2]}
         </a>,
@@ -42,7 +42,7 @@ function renderInline(text: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="font-mono-data rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[0.88em] text-[var(--ink)]"
+          className="font-mono-data rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[0.88em] text-[var(--ink)]"
         >
           {match[4]}
         </code>,
@@ -55,12 +55,12 @@ function renderInline(text: string): React.ReactNode[] {
       );
     } else if (match[6] !== undefined) {
       nodes.push(
-        <del key={key++} className="opacity-70">
+        <del key={key++} className="opacity-65">
           {match[6]}
         </del>,
       );
     } else if (match[7] !== undefined) {
-      nodes.push(<em key={key++}>{match[7]}</em>);
+      nodes.push(<span key={key++} className="font-medium">{match[7]}</span>);
     }
     lastIndex = regex.lastIndex;
   }
@@ -94,13 +94,11 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Blank line
     if (!line.trim()) {
       i++;
       continue;
     }
 
-    // Fenced code block
     const fence = line.match(/^```(\S*)/);
     if (fence) {
       const codeLines: string[] = [];
@@ -113,7 +111,7 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       blocks.push(
         <pre
           key={key++}
-          className="font-mono-data my-2 overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-3 text-[12.5px] leading-relaxed text-[var(--ink)]"
+          className="font-mono-data my-2 overflow-x-auto rounded-2xl bg-[var(--bg-surface-secondary)] p-3.5 text-[12.5px] leading-relaxed text-[var(--ink)]"
         >
           <code>{codeLines.join('\n')}</code>
         </pre>,
@@ -121,16 +119,15 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       continue;
     }
 
-    // Heading
     const heading = line.match(/^(#{1,4})\s+(.+)$/);
     if (heading) {
       const level = heading[1].length;
       const cls =
         level === 1
-          ? 'mt-3 mb-1.5 text-[16px] font-bold text-[var(--ink)]'
+          ? 'mt-3.5 mb-1.5 text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink)]'
           : level === 2
-            ? 'mt-3 mb-1 text-[15px] font-bold text-[var(--ink)]'
-            : 'mt-2.5 mb-1 text-[14px] font-semibold text-[var(--ink)]';
+            ? 'mt-3 mb-1 text-[15.5px] font-semibold text-[var(--ink)]'
+            : 'mt-2.5 mb-1 text-[14.5px] font-semibold text-[var(--ink)]';
       blocks.push(
         <div key={key++} className={cls}>
           {renderInline(heading[2])}
@@ -140,14 +137,12 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       continue;
     }
 
-    // Horizontal rule
     if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
-      blocks.push(<hr key={key++} className="my-3 border-[var(--border)]" />);
+      blocks.push(<hr key={key++} className="my-3 border-[var(--separator-inset)]" />);
       i++;
       continue;
     }
 
-    // Table
     if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const headers = splitTableRow(line);
       i += 2;
@@ -157,12 +152,15 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
         i++;
       }
       blocks.push(
-        <div key={key++} className="my-2 overflow-x-auto rounded-xl border border-[var(--border)]">
+        <div key={key++} className="my-2.5 overflow-x-auto rounded-2xl border border-[var(--border)]">
           <table className="w-full border-collapse text-left text-[13px]">
-            <thead className="bg-[var(--bg-subtle)]">
+            <thead className="bg-[var(--bg-surface-secondary)]">
               <tr>
                 {headers.map((h, idx) => (
-                  <th key={idx} className="border-b border-[var(--border)] px-3 py-2 font-semibold text-[var(--ink)]">
+                  <th
+                    key={idx}
+                    className="border-b border-[var(--separator-inset)] px-3 py-2 font-semibold text-[var(--ink)]"
+                  >
                     {renderInline(h)}
                   </th>
                 ))}
@@ -170,9 +168,12 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
             </thead>
             <tbody>
               {rows.map((r, rIdx) => (
-                <tr key={rIdx} className="border-b border-[var(--border)] last:border-b-0">
+                <tr
+                  key={rIdx}
+                  className="border-b border-[var(--separator-inset)] last:border-b-0"
+                >
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx} className="px-3 py-1.5 align-top text-[var(--ink-2)]">
+                    <td key={cIdx} className="px-3 py-2 align-top text-[var(--ink-2)]">
                       {renderInline(r[cIdx] ?? '')}
                     </td>
                   ))}
@@ -185,7 +186,6 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       continue;
     }
 
-    // Blockquote
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
@@ -195,7 +195,7 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       blocks.push(
         <blockquote
           key={key++}
-          className="my-2 border-l-2 border-[var(--border-strong)] pl-3 text-[13.5px] text-[var(--ink-2)]"
+          className="my-2 rounded-xl bg-[var(--bg-surface-secondary)] px-3.5 py-2.5 text-[13.5px] text-[var(--ink-2)]"
         >
           {quoteLines.map((ql, qIdx) => (
             <div key={qIdx}>{renderInline(ql)}</div>
@@ -205,7 +205,6 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       continue;
     }
 
-    // Unordered / checklist list
     if (/^\s*[-*•]\s+/.test(line)) {
       const items: Array<{ checked: boolean | null; content: string }> = [];
       while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
@@ -223,11 +222,13 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
           {items.map((it, idx) => (
             <li
               key={idx}
-              className={it.checked === null ? 'list-disc' : 'list-none -ml-4 flex items-start gap-2'}
+              className={
+                it.checked === null ? 'list-disc' : 'list-none -ml-4 flex items-start gap-2'
+              }
             >
               {it.checked !== null && (
-                <span className="font-mono-data mt-0.5 text-[12px] text-[var(--ink-2)]">
-                  {it.checked ? '[✓]' : '[ ]'}
+                <span className="mt-0.5 text-[12px] text-[var(--ink-2)]">
+                  {it.checked ? '✓' : '○'}
                 </span>
               )}
               <span>{renderInline(it.content)}</span>
@@ -238,7 +239,6 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       continue;
     }
 
-    // Ordered list
     if (/^\s*\d+[.)]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
@@ -255,7 +255,6 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
       continue;
     }
 
-    // Paragraph
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -282,5 +281,5 @@ export function MarkdownView({ text, className = '' }: MarkdownViewProps) {
     );
   }
 
-  return <div className={`break-words text-[13.5px] leading-relaxed ${className}`}>{blocks}</div>;
+  return <div className={`break-words text-[14px] leading-relaxed ${className}`}>{blocks}</div>;
 }

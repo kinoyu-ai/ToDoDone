@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
-  CornerDownLeft,
-  FolderGit2,
+  ArrowUp,
+  ChevronDown,
+  Folder,
   FolderPlus,
   Loader2,
   SlidersHorizontal,
@@ -12,6 +13,7 @@ import type {
   InstalledAgentInfo,
   OrcaProjectSummary,
 } from '@tododone/shared';
+import { AppleSwitch } from './AppleSwitch';
 
 interface QuickCaptureProps {
   settings: AppSettings;
@@ -55,6 +57,7 @@ export function QuickCapture({ settings, agents, projects, onCreate }: QuickCapt
   const agentOptions = agents.length > 0 ? agents : FALLBACK_AGENTS;
   const effectiveAgent = agent || settings.defaultAgent || 'antigravity';
   const effectiveMaxIter = maxIterations ?? settings.defaultMaxIterations ?? 3;
+  const canSubmit = Boolean(memo.trim()) && !submitting;
 
   const addMemo = async () => {
     const trimmed = memo.trim();
@@ -102,154 +105,155 @@ export function QuickCapture({ settings, agents, projects, onCreate }: QuickCapt
     }
   };
 
-  const rootDirLabel = settings.projectsRootDir || 'D:\\AI\\Projects';
-
   return (
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-3 sm:p-4">
-      {/* Human Project Selector Bar */}
-      <div className="mb-2.5 flex flex-wrap items-center gap-2 border-b border-[var(--border)] pb-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
-          <span
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--ink-2)]"
-            aria-hidden="true"
+    <div className="apple-group overflow-hidden">
+      {/* Main Borderless Composer */}
+      <div className="px-4 pt-4 pb-3 sm:px-5 sm:pt-4">
+        <div className="flex items-end gap-3">
+          <textarea
+            value={memo}
+            onChange={(e) => setMemo(e.target.value)}
+            onKeyDown={handleKeyDown}
+            rows={2}
+            aria-label="新しいアイデアメモ"
+            placeholder={
+              isNewProject
+                ? '作りたいものを1行でメモ…'
+                : `${selectedProject.name} への要望や修正をメモ…`
+            }
+            className="min-h-[52px] flex-1 resize-none bg-transparent text-[16px] leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:outline-none"
+          />
+
+          <button
+            type="button"
+            disabled={!canSubmit}
+            onClick={() => void addMemo()}
+            aria-label="メモを追加"
+            className="mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-[background-color,transform,opacity] duration-150 active:scale-95 disabled:opacity-30"
+            style={{
+              backgroundColor: canSubmit ? 'var(--accent)' : 'var(--bg-subtle)',
+              color: canSubmit ? 'var(--accent-ink)' : 'var(--ink-3)',
+            }}
           >
-            {isNewProject ? (
-              <FolderPlus className="h-4 w-4" strokeWidth={1.9} />
+            {submitting ? (
+              <Loader2 className="h-4.5 w-4.5 animate-spin" strokeWidth={2.2} />
             ) : (
-              <FolderGit2 className="h-4 w-4" strokeWidth={1.9} />
+              <ArrowUp className="h-5 w-5" strokeWidth={2.4} />
             )}
-          </span>
-          <select
-            aria-label="対象プロジェクトを選択"
-            value={selectedProject ? selectedProject.repoId : NEW_PROJECT_VALUE}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
-            className="h-10 min-w-[200px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13.5px] font-medium text-[var(--ink)] focus:border-[var(--ink)] focus:outline-none sm:flex-initial"
-          >
-            <option value={NEW_PROJECT_VALUE}>＋ 新規プロジェクト作成</option>
-            {selectableProjects.length > 0 && (
-              <optgroup label="既存の Orca プロジェクト">
-                {selectableProjects.map((p) => (
-                  <option key={p.repoId} value={p.repoId}>
-                    {p.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+          </button>
         </div>
 
-        {isNewProject ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <input
-              type="text"
-              value={newProjectName}
-              onChange={(e) => setNewProjectName(e.target.value)}
-              aria-label="新規フォルダ名（任意）"
-              placeholder="フォルダ名（任意・空で自動命名）"
-              className="h-10 min-w-[160px] flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:border-[var(--ink)] focus:outline-none"
-            />
-            <span className="font-mono-data hidden shrink-0 text-[11.5px] text-[var(--ink-3)] md:inline">
-              {rootDirLabel} + Git
-            </span>
+        {/* Quiet Inline Project Picker & Options Row */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--separator-inset)] pt-2.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div className="relative inline-flex items-center">
+              <span
+                className="pointer-events-none absolute left-3 text-[var(--accent)]"
+                aria-hidden="true"
+              >
+                {isNewProject ? (
+                  <FolderPlus className="h-3.5 w-3.5" strokeWidth={2} />
+                ) : (
+                  <Folder className="h-3.5 w-3.5" strokeWidth={2} />
+                )}
+              </span>
+              <select
+                aria-label="対象プロジェクトを選択"
+                value={selectedProject ? selectedProject.repoId : NEW_PROJECT_VALUE}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+                className="h-8 appearance-none rounded-full bg-[var(--bg-subtle)] pl-8 pr-7 text-[13px] font-medium text-[var(--ink)] transition-colors hover:bg-[var(--bg-pressed)] focus:outline-none"
+              >
+                <option value={NEW_PROJECT_VALUE}>新規プロジェクト</option>
+                {selectableProjects.length > 0 && (
+                  <optgroup label="既存のプロジェクト">
+                    {selectableProjects.map((p) => (
+                      <option key={p.repoId} value={p.repoId}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--ink-3)]"
+                strokeWidth={2}
+              />
+            </div>
+
+            {isNewProject ? (
+              <input
+                type="text"
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                aria-label="新規フォルダ名（任意）"
+                placeholder="フォルダ名（任意）"
+                className="h-8 min-w-[140px] max-w-[220px] flex-1 rounded-full bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:bg-[var(--bg-surface-secondary)] focus:outline-none"
+              />
+            ) : (
+              <span className="font-mono-data hidden truncate text-[12px] text-[var(--ink-3)] sm:inline">
+                {selectedProject.path}
+              </span>
+            )}
           </div>
-        ) : (
-          <span className="font-mono-data truncate text-[12px] text-[var(--ink-3)]">
-            {selectedProject.path}
-          </span>
-        )}
-      </div>
 
-      {/* Zero-Friction Memo Textarea + Submit */}
-      <div className="flex items-end gap-3">
-        <textarea
-          value={memo}
-          onChange={(e) => setMemo(e.target.value)}
-          onKeyDown={handleKeyDown}
-          rows={2}
-          aria-label="新しいアイデアメモ"
-          placeholder={
-            isNewProject
-              ? `作りたいものをメモ書き… ${rootDirLabel} にフォルダ＆Git・Orcaを自動セットアップして開発します`
-              : `「${selectedProject.name}」への要望・修正メモ… 仕様にまとめてOrcaへ指示します`
-          }
-          className="min-h-[52px] flex-1 resize-none bg-transparent px-1 py-1 text-[16px] leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:outline-none"
-        />
-
-        <div className="flex shrink-0 items-center gap-1.5 pb-0.5">
           <button
             type="button"
             onClick={() => setShowOptions((v) => !v)}
-            aria-label="オプションを調整"
-            title="エージェント・ループ回数を調整"
-            className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
+            aria-label="実行オプション"
+            aria-expanded={showOptions}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors ${
               showOptions
-                ? 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink)]'
-                : 'border-transparent text-[var(--ink-3)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)]'
+                ? 'bg-[var(--accent-tint)] text-[var(--accent)]'
+                : 'text-[var(--ink-2)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)]'
             }`}
           >
-            <SlidersHorizontal className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            disabled={!memo.trim() || submitting}
-            onClick={() => void addMemo()}
-            aria-label="メモを追加"
-            className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--btn-primary-bg)] px-4 text-[14px] font-medium text-[var(--btn-primary-fg)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-35"
-          >
-            {submitting ? (
-              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-            ) : (
-              <CornerDownLeft className="h-4 w-4" strokeWidth={2} />
-            )}
-            <span className="hidden sm:inline">追加</span>
+            <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.8} />
+            <span>オプション</span>
           </button>
         </div>
       </div>
 
+      {/* Expandable Apple Grouped Options */}
       {showOptions && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-3 text-[13px] text-[var(--ink-2)]">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-2">
-              <span className="text-[var(--ink-3)]">Agent</span>
-              <select
-                value={effectiveAgent}
-                onChange={(e) => setAgent(e.target.value)}
-                className="h-9 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[13px] font-medium text-[var(--ink)]"
-              >
-                {agentOptions.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="flex items-center gap-2">
-              <span className="text-[var(--ink-3)]">最大改善ループ</span>
-              <select
-                value={effectiveMaxIter}
-                onChange={(e) => setMaxIterations(Number(e.target.value))}
-                className="tabular-nums h-9 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[13px] font-medium text-[var(--ink)]"
-              >
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>
-                    {n}回
-                  </option>
-                ))}
-              </select>
-            </label>
+        <div className="animate-drawer-drop divide-y divide-[var(--separator-inset)] border-t border-[var(--separator-inset)] bg-[var(--bg-surface-secondary)] px-4 sm:px-5">
+          <div className="flex items-center justify-between py-2.5 text-[14px]">
+            <span className="text-[var(--ink)]">エージェント</span>
+            <select
+              value={effectiveAgent}
+              onChange={(e) => setAgent(e.target.value)}
+              className="rounded-lg bg-transparent py-1 pr-1 text-right text-[14px] font-medium text-[var(--accent)] focus:outline-none"
+            >
+              {agentOptions.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <label className="flex items-center gap-2 text-[13px]">
-            <input
-              type="checkbox"
+          <div className="flex items-center justify-between py-2.5 text-[14px]">
+            <span className="text-[var(--ink)]">最大改善ループ</span>
+            <select
+              value={effectiveMaxIter}
+              onChange={(e) => setMaxIterations(Number(e.target.value))}
+              className="tabular-nums rounded-lg bg-transparent py-1 pr-1 text-right text-[14px] font-medium text-[var(--accent)] focus:outline-none"
+            >
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <option key={n} value={n}>
+                  {n}回
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between py-2.5 text-[14px]">
+            <span className="text-[var(--ink)]">追加後に自動で開始</span>
+            <AppleSwitch
               checked={autoWatch}
-              onChange={(e) => setAutoWatch(e.target.checked)}
-              className="h-4 w-4 accent-[var(--ink)]"
+              onChange={setAutoWatch}
+              ariaLabel="追加後に自動で開始"
             />
-            <span>メモ追加後に自動で開始する</span>
-          </label>
+          </div>
         </div>
       )}
     </div>

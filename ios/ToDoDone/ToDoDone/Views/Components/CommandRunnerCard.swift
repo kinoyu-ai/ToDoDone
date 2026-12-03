@@ -1,9 +1,6 @@
 import SwiftUI
 
-/// One-touch command runner card for iPhone:
-/// Lists runnable shell commands extracted from an Orca reply, runs them on TUF01 Runner
-/// with a single thumb tap (confirmation dialog only for destructive patterns), shows live
-/// PASS/FAIL + stdout/stderr output, and lets you send the result back to Orca in 1 tap.
+/// Clean Apple-native one-touch command runner card.
 struct CommandRunnerCard: View {
     @Environment(AppStore.self) private var store
 
@@ -19,26 +16,34 @@ struct CommandRunnerCard: View {
 
     var body: some View {
         if !commands.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    Image(systemName: "terminal.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-                    Text("回答内のコマンド（ワンタッチ実行）")
+                    Image(systemName: "terminal")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("コマンドを実行")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
                     Text("\(commands.count)件")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
-                ForEach(commands) { cmd in
+                Divider().padding(.leading, 16)
+
+                ForEach(Array(commands.enumerated()), id: \.element.id) { idx, cmd in
                     commandRow(cmd)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    if idx < commands.count - 1 {
+                        Divider().padding(.leading, 16)
+                    }
                 }
             }
-            .padding(14)
-            .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .appleContentCard(cornerRadius: 20)
             .confirmationDialog(
                 "注意が必要なコマンドを実行しますか？",
                 isPresented: Binding(
@@ -75,21 +80,21 @@ struct CommandRunnerCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(cmd.label)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
 
                         if cmd.dangerous == true {
-                            StatusPill(text: "注意", tone: .danger)
+                            Text("注意")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(AppTheme.danger)
                         }
 
                         if let res {
                             let secs = String(format: "%.1fs", res.durationMs / 1000.0)
-                            StatusPill(
-                                text: res.passed ? "PASS \(secs)" : "FAIL",
-                                tone: res.passed ? .done : .danger,
-                                monospaced: true
-                            )
+                            Text(res.passed ? "成功 \(secs)" : "失敗")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(res.passed ? AppTheme.done : AppTheme.danger)
                         }
                     }
 
@@ -114,28 +119,27 @@ struct CommandRunnerCard: View {
                         if isRunning {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(AppTheme.primaryButtonForeground)
+                                .tint(.white)
                         } else {
                             Image(systemName: "play.fill")
-                                .font(.caption.weight(.bold))
+                                .font(.caption2.weight(.bold))
                         }
                         Text(isRunning ? "実行中" : "実行")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.footnote.weight(.semibold))
                     }
                     .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .foregroundStyle(AppTheme.primaryButtonForeground)
-                    .background(AppTheme.primaryButtonBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .frame(minHeight: 36)
+                    .foregroundStyle(.white)
+                    .background(AppTheme.accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(isBusy || !store.runner.connected)
-                .opacity((isBusy || !store.runner.connected) ? 0.45 : 1)
+                .opacity((isBusy || !store.runner.connected) ? 0.4 : 1)
                 .accessibilityLabel("\(cmd.label) を実行")
             }
 
             if let res {
                 let output = Self.combinedOutput(res)
-                Divider()
                 HStack(spacing: 8) {
                     Button {
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -169,11 +173,12 @@ struct CommandRunnerCard: View {
                             if sendingResultId == cmd.id {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Label("結果をOrcaへ送る", systemImage: "paperplane.fill")
+                                Text("結果を送信")
                                     .font(.caption.weight(.semibold))
                             }
                         }
                         .buttonStyle(.bordered)
+                        .tint(AppTheme.accent)
                         .controlSize(.small)
                         .disabled(sendingResultId != nil || !store.runner.connected)
                     }
@@ -189,12 +194,10 @@ struct CommandRunnerCard: View {
                     }
                     .frame(maxHeight: 160)
                     .padding(10)
-                    .background(AppTheme.groupedBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(AppTheme.groupedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }
-        .padding(12)
-        .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func execute(_ cmd: ExtractedCommand) async {

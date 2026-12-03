@@ -6,7 +6,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -18,6 +17,7 @@ import type {
   OrcaProjectSummary,
 } from '@tododone/shared';
 import { api } from '../api';
+import { AppleSwitch } from './AppleSwitch';
 
 interface MemoryDrawerProps {
   open: boolean;
@@ -144,24 +144,21 @@ export function MemoryDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end"
+      className="fixed inset-0 z-50 flex justify-end sm:p-3"
       style={{ backgroundColor: 'var(--sheet-backdrop)' }}
       onClick={onClose}
     >
       <div
-        className="animate-sheet-in flex h-full w-full max-w-[540px] flex-col border-l border-[var(--border)] bg-[var(--bg-ground)]"
+        className="apple-sheet animate-sheet-in flex h-full w-full max-w-[540px] flex-col overflow-hidden sm:rounded-[26px]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <header className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-surface)] px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <Brain className="h-4.5 w-4.5 text-[var(--ink)]" strokeWidth={1.9} />
-            <div>
-              <h2 className="text-[16px] font-semibold text-[var(--ink)]">Mem0 メモリ</h2>
-              <p className="text-[12px] text-[var(--ink-3)]">
-                ローカルLLMが過去の好み・方針・テスト知見を自動で記憶・参照します
-              </p>
-            </div>
+        {/* Translucent Apple Sheet Header */}
+        <header className="liquid-glass-strong flex items-center justify-between border-b border-[var(--separator-inset)] px-5 py-3.5">
+          <div>
+            <h2 className="text-[17px] font-semibold text-[var(--ink)]">Mem0 メモリ</h2>
+            <p className="text-[12px] text-[var(--ink-2)]">
+              過去の好み・方針・判断傾向を記憶します
+            </p>
           </div>
           <div className="flex items-center gap-1.5">
             <button
@@ -169,41 +166,26 @@ export function MemoryDrawer({
               onClick={() => void loadMemories(query)}
               disabled={loading}
               aria-label="更新"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--ink-2)] hover:bg-[var(--bg-subtle)]"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink)] transition-colors hover:bg-[var(--bg-pressed)]"
             >
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.8} />
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="閉じる"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--ink-2)] hover:bg-[var(--bg-subtle)]"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink)] transition-colors hover:bg-[var(--bg-pressed)]"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" strokeWidth={2} />
             </button>
           </div>
         </header>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {/* Status Card */}
-          <div
-            className="rounded-2xl border px-4 py-3 text-[12.5px]"
-            style={
-              health?.ok
-                ? {
-                    backgroundColor: 'var(--done-bg)',
-                    borderColor: 'var(--done-border)',
-                    color: 'var(--ink)',
-                  }
-                : {
-                    backgroundColor: 'var(--danger-bg)',
-                    borderColor: 'var(--danger-border)',
-                    color: 'var(--ink)',
-                  }
-            }
-          >
-            <div className="flex items-center justify-between gap-2 font-semibold">
-              <span className="inline-flex items-center gap-1.5">
+        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
+          {/* Engine Status Group */}
+          <div className="apple-group overflow-hidden p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-[14.5px] font-medium text-[var(--ink)]">
                 {health?.ok ? (
                   <CheckCircle2 className="h-4 w-4" style={{ color: 'var(--done)' }} />
                 ) : (
@@ -211,40 +193,42 @@ export function MemoryDrawer({
                 )}
                 <span>
                   {health?.ok
-                    ? `Mem0 稼働中 (${health.provider})`
+                    ? `稼働中（${health.provider}）`
                     : health?.enabled === false
-                      ? 'Mem0 メモリはオフです'
+                      ? 'Mem0 はオフです'
                       : 'Mem0 に接続できません'}
                 </span>
               </span>
-              <span className="font-mono-data tabular-nums text-[12px]">
+              <span className="tabular-nums text-[13px] font-medium text-[var(--ink-2)]">
                 {health?.totalMemories ?? 0} 件
               </span>
             </div>
-            <p className="font-mono-data mt-1 truncate text-[11px] text-[var(--ink-2)]">
+
+            <p className="font-mono-data mt-1 truncate text-[12px] text-[var(--ink-3)]">
               {health?.ok
-                ? `Embed: ${health.embedderModel || 'default'} · LLM: ${health.llmModel || 'auto'}`
+                ? `${health.llmModel || 'auto'} · ${health.embedderModel || 'default'}`
                 : health?.error || '設定から Mem0 接続先を確認してください'}
             </p>
+
             {onDistill && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
-                <span className="text-[11.5px] text-[var(--ink-2)]">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--separator-inset)] pt-3">
+                <span className="text-[12.5px] text-[var(--ink-2)]">
                   {distillation?.running
-                    ? `対話を蒸留中... (${distillation.processedCount}件処理 / +${distillation.memoriesAdded}件)`
+                    ? `蒸留中… (${distillation.processedCount}件 / +${distillation.memoriesAdded}記憶)`
                     : distillation?.lastRunAt
-                      ? `最終蒸留: スキャン ${distillation.totalScanned}件 · +${distillation.memoriesAdded}記憶`
-                      : 'Orca / Antigravity の過去対話を自動で蒸留できます'}
+                      ? `最終蒸留: ${distillation.totalScanned}件スキャン · +${distillation.memoriesAdded}記憶`
+                      : '過去の Orca / Antigravity 対話から自動学習'}
                 </span>
                 <button
                   type="button"
                   disabled={!health?.ok || !runnerConnected || Boolean(distillation?.running)}
                   onClick={() => void onDistill(false)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-semibold text-[var(--btn-primary-fg)] disabled:opacity-45"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-[12.5px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-40"
                 >
                   {distillation?.running ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
+                    <Brain className="h-3.5 w-3.5" />
                   )}
                   <span>{distillation?.running ? '蒸留中…' : '対話を蒸留'}</span>
                 </button>
@@ -252,27 +236,28 @@ export function MemoryDrawer({
             )}
           </div>
 
-          {/* Add Memory Form */}
-          <form
-            onSubmit={handleAdd}
-            className="space-y-2.5 rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-4"
-          >
-            <label className="block text-[12.5px] font-semibold text-[var(--ink)]">
-              新しい記憶を追加（好み・前提・ルールなど）
-            </label>
-            <textarea
-              value={newText}
-              onChange={(e) => setNewText(e.target.value)}
-              rows={2}
-              placeholder="例: iPad mini 1st gen (iOS 9) でも表示できるシンプルなUIにしてほしい"
-              className="w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-2 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:border-[var(--ink)] focus:bg-[var(--bg-surface)] focus:outline-none"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+          {/* Add Memory Group */}
+          <form onSubmit={handleAdd} className="apple-group overflow-hidden">
+            <div className="p-4">
+              <label className="block text-[13px] font-medium text-[var(--ink-2)]">
+                新しい記憶を追加
+              </label>
+              <textarea
+                value={newText}
+                onChange={(e) => setNewText(e.target.value)}
+                rows={2}
+                placeholder="好み・前提・ルールなどを自然に入力…"
+                className="mt-2 w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:outline-none"
+              />
+            </div>
+
+            <div className="divide-y divide-[var(--separator-inset)] border-t border-[var(--separator-inset)] bg-[var(--bg-surface-secondary)] px-4">
+              <div className="flex items-center justify-between py-2.5 text-[13.5px]">
+                <span className="text-[var(--ink)]">対象プロジェクト</span>
                 <select
                   value={newProject}
                   onChange={(e) => setNewProject(e.target.value)}
-                  className="h-9 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--ink)]"
+                  className="bg-transparent text-right font-medium text-[var(--accent)] focus:outline-none"
                 >
                   <option value="">全プロジェクト共通</option>
                   {usableProjects.map((p) => (
@@ -281,37 +266,44 @@ export function MemoryDrawer({
                     </option>
                   ))}
                 </select>
-                <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--ink-2)]">
-                  <input
-                    type="checkbox"
-                    checked={useLlmExtract}
-                    onChange={(e) => setUseLlmExtract(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[var(--ink)]"
-                  />
-                  <span>LLMで要点抽出</span>
-                </label>
               </div>
-              <button
-                type="submit"
-                disabled={!newText.trim() || adding || !health?.ok}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-semibold text-[var(--btn-primary-fg)] disabled:opacity-40"
-              >
-                {adding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-                <span>記憶する</span>
-              </button>
+
+              <div className="flex items-center justify-between py-2.5 text-[13.5px]">
+                <span className="text-[var(--ink)]">LLM で要点抽出</span>
+                <AppleSwitch
+                  checked={useLlmExtract}
+                  onChange={setUseLlmExtract}
+                  ariaLabel="LLM で要点抽出"
+                />
+              </div>
+
+              <div className="flex justify-end py-2.5">
+                <button
+                  type="submit"
+                  disabled={!newText.trim() || adding || !health?.ok}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 text-[13.5px] font-medium text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-35"
+                >
+                  {adding ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" strokeWidth={2.2} />
+                  )}
+                  <span>記憶する</span>
+                </button>
+              </div>
             </div>
           </form>
 
-          {/* Semantic Search */}
+          {/* Apple Capsule Search */}
           <form onSubmit={handleSearch} className="flex items-center gap-2">
-            <div className="flex h-10 flex-1 items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3">
+            <div className="flex h-10 flex-1 items-center gap-2 rounded-full bg-[var(--bg-surface)] px-3.5 shadow-xs">
               <Search className="h-4 w-4 text-[var(--ink-3)]" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="意味検索（例: iPad の互換性、テスト方針）"
-                className="flex-1 bg-transparent text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:outline-none"
+                placeholder="意味検索（例: UI方針、テスト）"
+                className="flex-1 bg-transparent text-[14px] text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:outline-none"
               />
               {query && (
                 <button
@@ -329,7 +321,7 @@ export function MemoryDrawer({
             <button
               type="submit"
               disabled={loading || !health?.ok}
-              className="h-10 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 text-[13px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              className="h-10 rounded-full bg-[var(--bg-subtle)] px-4 text-[13.5px] font-medium text-[var(--ink)] hover:bg-[var(--bg-pressed)] disabled:opacity-40"
             >
               検索
             </button>
@@ -337,13 +329,18 @@ export function MemoryDrawer({
 
           {/* Memory List */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-[12px] text-[var(--ink-3)]">
-              <span>{query.trim() ? `検索結果 (${memories.length}件)` : `保存済みの記憶 (${memories.length}件)`}</span>
+            <div className="flex items-center justify-between px-1 text-[13px] text-[var(--ink-2)]">
+              <span>
+                {query.trim()
+                  ? `検索結果（${memories.length}件）`
+                  : `保存済みの記憶（${memories.length}件）`}
+              </span>
               {memories.length > 0 && !query.trim() && (
                 <button
                   type="button"
                   onClick={() => void handleClearAll()}
-                  className="text-[11.5px] text-[var(--danger)] hover:underline"
+                  className="text-[12.5px] font-medium hover:opacity-80"
+                  style={{ color: 'var(--danger)' }}
                 >
                   すべて削除
                 </button>
@@ -351,76 +348,76 @@ export function MemoryDrawer({
             </div>
 
             {loading && memories.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-[var(--ink-3)]">
+              <div className="flex items-center justify-center gap-2 py-10 text-[13.5px] text-[var(--ink-2)]">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>読み込み中...</span>
+                <span>読み込み中…</span>
               </div>
             ) : memories.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-8 text-center text-[13px] text-[var(--ink-3)]">
+              <div className="apple-group px-5 py-10 text-center text-[14px] text-[var(--ink-2)]">
                 {query.trim()
-                  ? '一致する記憶が見つかりませんでした。'
-                  : 'まだ記憶がありません。メモの追加や質問への回答、上の入力欄から自動で蓄積されます。'}
+                  ? '一致する記憶が見つかりませんでした'
+                  : 'まだ記憶がありません。日々の操作や上の入力から自動で蓄積されます。'}
               </div>
             ) : (
-              memories.map((m) => {
-                const projTag =
-                  m.metadata && typeof m.metadata.project === 'string' ? m.metadata.project : null;
-                const catRaw =
-                  m.metadata && typeof m.metadata.category === 'string' ? m.metadata.category : null;
-                const catLabel = catRaw ? CATEGORY_BADGE[catRaw] ?? catRaw : null;
-                return (
-                  <div
-                    key={m.id || m.memory}
-                    className="flex items-start justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 py-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13.5px] leading-relaxed text-[var(--ink)]">{m.memory}</p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
-                        {projTag && (
-                          <span className="font-mono-data rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--ink-2)]">
-                            {projTag}
-                          </span>
-                        )}
-                        {catLabel && (
-                          <span className="rounded bg-[var(--live-bg)] px-1.5 py-0.5 font-medium text-[var(--live)]">
-                            {catLabel}
-                          </span>
-                        )}
-                        {typeof m.score === 'number' && (
-                          <span className="font-mono-data rounded bg-[var(--done-bg)] px-1.5 py-0.5 text-[var(--done)]">
-                            関連度 {Math.round(m.score * 100)}%
-                          </span>
-                        )}
-                        {m.updatedAt && (
-                          <span className="font-mono-data">
-                            {new Date(m.updatedAt).toLocaleString('ja-JP', {
-                              month: '2-digit',
-                              day: '2-digit',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        )}
+              <div className="apple-group divide-y divide-[var(--separator-inset)] overflow-hidden">
+                {memories.map((m) => {
+                  const projTag =
+                    m.metadata && typeof m.metadata.project === 'string'
+                      ? m.metadata.project
+                      : null;
+                  const catRaw =
+                    m.metadata && typeof m.metadata.category === 'string'
+                      ? m.metadata.category
+                      : null;
+                  const catLabel = catRaw ? CATEGORY_BADGE[catRaw] ?? catRaw : null;
+                  return (
+                    <div
+                      key={m.id || m.memory}
+                      className="flex items-start justify-between gap-3 px-4 py-3.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14.5px] leading-relaxed text-[var(--ink)]">
+                          {m.memory}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--ink-3)]">
+                          {projTag && <span className="font-medium text-[var(--ink-2)]">{projTag}</span>}
+                          {catLabel && <span style={{ color: 'var(--accent)' }}>{catLabel}</span>}
+                          {typeof m.score === 'number' && (
+                            <span className="tabular-nums" style={{ color: 'var(--done)' }}>
+                              関連度 {Math.round(m.score * 100)}%
+                            </span>
+                          )}
+                          {m.updatedAt && (
+                            <span className="tabular-nums">
+                              {new Date(m.updatedAt).toLocaleString('ja-JP', {
+                                month: '2-digit',
+                                day: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          )}
+                        </div>
                       </div>
+                      {m.id && (
+                        <button
+                          type="button"
+                          disabled={deletingId === m.id}
+                          onClick={() => void handleDelete(m.id)}
+                          aria-label="記憶を削除"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-3)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
+                        >
+                          {deletingId === m.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
                     </div>
-                    {m.id && (
-                      <button
-                        type="button"
-                        disabled={deletingId === m.id}
-                        onClick={() => void handleDelete(m.id)}
-                        aria-label="記憶を削除"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-3)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
-                      >
-                        {deletingId === m.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    )}
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native Orca agent conversation screen (also supports launching a new session on an idle project).
+/// Native Apple Messages-inspired Orca conversation screen with Liquid Glass reply dock.
 struct OrcaSessionView: View {
     @Environment(AppStore.self) private var store
 
@@ -18,7 +18,6 @@ struct OrcaSessionView: View {
     @State private var localAutoTest: AutoTestResult?
     @State private var expandedToolGroups: Set<String> = []
 
-    // New session launcher state
     @State private var showLaunchSheet = false
     @State private var launchAgent = "antigravity"
     @State private var launchPrompt = ""
@@ -168,7 +167,6 @@ struct OrcaSessionView: View {
                 return
             }
             await fetchTranscript(silent: false)
-            // Poll smoothly while agent is working
             while !Task.isCancelled {
                 let intervalNs: UInt64 = currentState == "working" ? 4_000_000_000 : 14_000_000_000
                 try? await Task.sleep(nanoseconds: intervalNs)
@@ -184,7 +182,6 @@ struct OrcaSessionView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    // Compact status & auto-test strip
                     sessionHeaderBar(sessionId: sessionId)
 
                     if !sessionCommands.isEmpty {
@@ -259,7 +256,7 @@ struct OrcaSessionView: View {
                 StatusPill(text: st.label, tone: st.tone, showPulse: currentState == "working")
                 if let agentName = transcript?.agent ?? currentAgent?.agent {
                     Text(agentName)
-                        .font(.caption.monospaced())
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -269,8 +266,8 @@ struct OrcaSessionView: View {
                     if isRunningAutoTest {
                         ProgressView().controlSize(.small)
                     } else {
-                        Label("自動テスト", systemImage: "flask")
-                            .font(.caption.weight(.semibold))
+                        Label("テスト", systemImage: "flask")
+                            .font(.caption.weight(.medium))
                     }
                 }
                 .buttonStyle(.bordered)
@@ -290,8 +287,8 @@ struct OrcaSessionView: View {
                 }
             }
         }
-        .padding(12)
-        .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(14)
+        .appleContentCard(cornerRadius: 18)
     }
 
     private func matchedAutoDecision(forUserText text: String) -> AutoDecisionRecord? {
@@ -308,21 +305,23 @@ struct OrcaSessionView: View {
         let decision = isUser ? matchedAutoDecision(forUserText: text) : nil
         return HStack(alignment: .top, spacing: 6) {
             if isUser {
-                Spacer(minLength: decision != nil ? 12 : 36)
+                Spacer(minLength: decision != nil ? 12 : 40)
                 if let decision {
                     AutoBadgePopoverButton(decision: decision)
                         .padding(.top, 8)
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(isUser ? "あなた" : (transcript?.agent ?? "エージェント"))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(isUser ? AppTheme.primaryButtonForeground.opacity(0.75) : .secondary)
+                if !isUser {
+                    Text(transcript?.agent ?? "エージェント")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.tertiary)
+                }
 
                 if isUser {
                     Text(text)
                         .font(.body)
-                        .foregroundStyle(AppTheme.primaryButtonForeground)
+                        .foregroundStyle(.white)
                         .textSelection(.enabled)
                 } else {
                     MarkdownTextView(source: text)
@@ -331,10 +330,10 @@ struct OrcaSessionView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(
-                isUser ? AppTheme.primaryButtonBackground : AppTheme.surfaceBackground,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                isUser ? AppTheme.accent : AppTheme.surfaceBackground,
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
             )
-            if !isUser { Spacer(minLength: 20) }
+            if !isUser { Spacer(minLength: 24) }
         }
     }
 
@@ -362,7 +361,7 @@ struct OrcaSessionView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
 
@@ -379,8 +378,8 @@ struct OrcaSessionView: View {
                         }
                     }
                 }
-                .padding(10)
-                .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(12)
+                .appleContentCard(cornerRadius: 14)
             }
         }
     }
@@ -388,15 +387,10 @@ struct OrcaSessionView: View {
     private func replyComposerBar(sessionId: String) -> some View {
         let canSend = !replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSending && store.runner.connected
         return HStack(alignment: .bottom, spacing: 10) {
-            TextField("エージェントに指示・回答を送る…", text: $replyText, axis: .vertical)
+            TextField("メッセージを入力…", text: $replyText, axis: .vertical)
                 .lineLimit(1 ... 4)
-                .padding(.horizontal, 14)
+                .padding(.leading, 14)
                 .padding(.vertical, 10)
-                .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(AppTheme.hairline.opacity(0.6), lineWidth: 1)
-                )
                 .disabled(isSending || !store.runner.connected)
 
             Button {
@@ -404,21 +398,23 @@ struct OrcaSessionView: View {
             } label: {
                 if isSending {
                     ProgressView()
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                 } else {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 36))
-                        .foregroundStyle(canSend ? AppTheme.primaryButtonBackground : Color.secondary.opacity(0.35))
+                        .font(.system(size: 34))
+                        .foregroundStyle(canSend ? AppTheme.accent : Color.secondary.opacity(0.32))
                 }
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 40, height: 40)
+            .padding(.trailing, 4)
+            .padding(.bottom, 2)
             .disabled(!canSend)
             .accessibilityLabel("送信")
         }
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), prominent: true)
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.regularMaterial)
-        .overlay(alignment: .top) { Divider() }
+        .padding(.top, 6)
+        .padding(.bottom, 10)
     }
 
     private var idleProjectContent: some View {
@@ -437,8 +433,7 @@ struct OrcaSessionView: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.primaryButtonBackground)
-                    .foregroundStyle(AppTheme.primaryButtonForeground)
+                    .tint(AppTheme.accent)
                     .disabled(!store.runner.connected)
                 }
             }
@@ -559,25 +554,17 @@ private struct AutoBadgePopoverButton: View {
 
     var body: some View {
         Button {
-            Haptics.light()
+            Haptics.tap()
             showPopover.toggle()
         } label: {
-            Text("AUTO")
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .tracking(0.6)
-                .foregroundStyle(showPopover ? AppTheme.primaryButtonForeground : .secondary)
-                .padding(.horizontal, 6)
+            Text("自動")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(showPopover ? .white : .secondary)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(
-                    showPopover ? AppTheme.primaryButtonBackground : AppTheme.surfaceBackground,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(
-                            showPopover ? AppTheme.primaryButtonBackground : Color.secondary.opacity(0.35),
-                            lineWidth: 1
-                        )
+                    showPopover ? AppTheme.accent : AppTheme.subtleFill,
+                    in: Capsule()
                 )
         }
         .buttonStyle(.plain)
@@ -586,22 +573,19 @@ private struct AutoBadgePopoverButton: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Text("AUTO")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(AppTheme.primaryButtonBackground, in: RoundedRectangle(cornerRadius: 4))
-                            .foregroundStyle(AppTheme.primaryButtonForeground)
+                        Text("自動選択")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accent)
 
                         Text("信頼度 \(decision.confidence)%")
-                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
 
                         Spacer()
                     }
 
                     if let label = decision.selectedLabel, !label.isEmpty {
-                        Text("選択: \(label)")
+                        Text(label)
                             .font(.subheadline.weight(.semibold))
                     }
 
@@ -614,18 +598,14 @@ private struct AutoBadgePopoverButton: View {
 
                     if !decision.memoryBasis.isEmpty {
                         Divider()
-                        Text("根拠になった Mem0 記憶")
+                        Text("参照した Mem0 記憶")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(decision.memoryBasis.prefix(4).enumerated()), id: \.offset) { _, mem in
-                                Text(mem)
+                                Text("・\(mem)")
                                     .font(.caption2)
                                     .foregroundStyle(.primary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             }
                         }
                     }

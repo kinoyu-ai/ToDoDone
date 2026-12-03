@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// One-handed quick capture sheet: focuses the text field immediately on open,
-/// lets you pick a project with a single thumb tap, and submits cleanly.
+/// Clean Apple Notes-style quick capture sheet with native project Menu pill.
 struct QuickCaptureSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -33,19 +32,18 @@ struct QuickCaptureSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Project target selector pill (1-tap Menu)
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
+                        HStack {
                             Menu {
                                 Button {
                                     selectedRepoId = "__new__"
                                     Haptics.light()
                                 } label: {
-                                    Label("新規プロジェクト作成", systemImage: "folder.badge.plus")
+                                    Label("新規プロジェクト", systemImage: "folder.badge.plus")
                                 }
 
                                 if !store.selectableProjects.isEmpty {
-                                    Section("既存の Orca プロジェクト") {
+                                    Section("既存のプロジェクト") {
                                         ForEach(store.selectableProjects) { proj in
                                             Button {
                                                 selectedRepoId = proj.repoId
@@ -64,8 +62,8 @@ struct QuickCaptureSheet: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: isNewProject ? "folder.badge.plus" : "folder.fill")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(isNewProject ? AppTheme.live : .primary)
-                                    Text(selectedProject?.name ?? "新規プロジェクト作成")
+                                        .foregroundStyle(AppTheme.accent)
+                                    Text(selectedProject?.name ?? "新規プロジェクト")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
@@ -73,55 +71,49 @@ struct QuickCaptureSheet: View {
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.secondary)
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(AppTheme.hairline.opacity(0.6), lineWidth: 1)
-                                )
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .liquidGlass(in: Capsule(), interactive: true)
                             }
 
                             Spacer(minLength: 0)
                         }
 
                         if isNewProject {
-                            TextField("フォルダ名（任意・空で自動命名）", text: $newProjectName)
+                            TextField("フォルダ名（任意）", text: $newProjectName)
                                 .font(.subheadline)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 11)
+                                .appleContentCard(cornerRadius: 16)
                         }
                     }
 
-                    // Main idea memo field
                     VStack(alignment: .leading, spacing: 6) {
                         TextField(
                             isNewProject
-                                ? "作りたいものをそのままメモ書き…"
-                                : "「\(selectedProject?.name ?? "")」への要望や修正メモ…",
+                                ? "作りたいものを1行でメモ…"
+                                : "\(selectedProject?.name ?? "") への要望や修正をメモ…",
                             text: $memo,
                             axis: .vertical
                         )
                         .font(.body)
                         .lineLimit(4 ... 10)
                         .focused($isMemoFocused)
-                        .padding(14)
-                        .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(16)
+                        .appleContentCard(cornerRadius: 20)
 
                         Text(
                             isNewProject
-                                ? "\(store.settings.projectsRootDir) にフォルダ・Git・Orca を自動作成します"
-                                : "ローカル LLM が仕様にまとめて Orca へ引き継ぎます"
+                                ? "\(store.settings.projectsRootDir) に自動でセットアップして開発します"
+                                : "仕様にまとめて Orca へ引き継ぎます"
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 6)
                     }
 
-                    // Collapsible execution options
                     DisclosureGroup("実行オプション", isExpanded: $showOptions) {
                         VStack(spacing: 12) {
                             HStack {
@@ -151,14 +143,14 @@ struct QuickCaptureSheet: View {
 
                             Divider()
 
-                            Toggle("追加後に自動で開始する", isOn: $autoWatch)
+                            Toggle("追加後に自動で開始", isOn: $autoWatch)
                                 .font(.subheadline)
                         }
                         .padding(.top, 10)
                     }
                     .font(.subheadline.weight(.medium))
-                    .padding(14)
-                    .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(16)
+                    .appleContentCard(cornerRadius: 20)
 
                     if let errorMessage {
                         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")

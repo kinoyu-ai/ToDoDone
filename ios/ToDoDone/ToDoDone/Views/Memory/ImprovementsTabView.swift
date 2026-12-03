@@ -1,10 +1,20 @@
 import SwiftUI
 
-/// Autonomous Mem0 distillation, auto-generated improvement proposals,
-/// and auto-selected option results displayed natively for iPhone.
+/// Autonomous Improvement Proposals screen combining Quizlet Learn Mode's choice layout
+/// (`QuizletProgressRail` + numbered `AppleChoiceTile`) with 100% native Apple visuals.
 struct ImprovementsTabView: View {
     @Environment(AppStore.self) private var store
+
+    private enum DisplayMode: String, CaseIterable, Identifiable {
+        case deck = "集中モード"
+        case list = "一覧"
+        var id: String { rawValue }
+    }
+
+    @State private var displayMode: DisplayMode = .deck
+    @State private var deckIndex = 0
     @State private var showDismissed = false
+    @State private var expandedBasisIds: Set<String> = []
     @State private var busyProposalId: String?
 
     private var visibleProposals: [ImprovementProposal] {
@@ -17,83 +27,101 @@ struct ImprovementsTabView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                // 1. Control & Distillation Status
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
                     statusCard
-                }
 
-                // 2. Autonomous Improvement Proposals with Auto-Selected Options
-                Section {
-                    if visibleProposals.isEmpty {
-                        ContentUnavailableView {
-                            Label(
-                                store.settings.proposeOnlyMajorIssues
-                                    ? "重大なバグ・不整合はありません"
-                                    : "改善案はまだありません",
-                                systemImage: store.settings.proposeOnlyMajorIssues ? "checkmark.shield" : "sparkles"
-                            )
-                        } description: {
-                            Text(
-                                store.autonomy.lastProposalNote
-                                    ?? (store.settings.proposeOnlyMajorIssues
-                                        ? "大きなバグや不整合が確認されない場合は改善案を作成しません。"
-                                        : "「対話を蒸留」または「改善案を生成」をタップすると、Mem0 に蒸留された過去対話から改善案を作り、最適な選択肢を自動で選んで表示します。")
-                            )
-                        }
-                        .padding(.vertical, 12)
-                        .listRowBackground(Color.clear)
-                    } else {
-                        ForEach(visibleProposals) { proposal in
-                            proposalCard(proposal)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    if proposal.status != "dismissed" && proposal.status != "applied" {
-                                        Button {
-                                            Task { await store.dismissProposal(proposalId: proposal.id) }
-                                        } label: {
-                                            Label("見送る", systemImage: "eye.slash")
-                                        }
-                                        .tint(.secondary)
-                                    }
-                                    Button(role: .destructive) {
-                                        Task { await store.deleteProposal(proposalId: proposal.id) }
-                                    } label: {
-                                        Label("削除", systemImage: "trash")
+                    // Proposals Header & Mode Toggle
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("改善案（\(visibleProposals.count)件）")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if dismissedCount > 0 {
+                                Button(showDismissed ? "見送り済を隠す" : "見送り済 (\(dismissedCount))") {
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        showDismissed.toggle()
                                     }
                                 }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.accent)
+                            }
                         }
-                    }
-                } header: {
-                    HStack {
-                        Text("改善案・優先度順 (\(visibleProposals.count))")
-                        Spacer()
-                        if dismissedCount > 0 {
-                            Button(showDismissed ? "見送り済を隠す" : "見送り済 (\(dismissedCount))") {
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    showDismissed.toggle()
+                        .padding(.horizontal, 4)
+
+                        if visibleProposals.count > 1 {
+                            Picker("表示切替", selection: $displayMode) {
+                                ForEach(DisplayMode.allCases) { mode in
+                                    Text(mode.rawValue).tag(mode)
                                 }
                             }
-                            .font(.caption.weight(.medium))
-                            .textCase(nil)
+                            .pickerStyle(.segmented)
                         }
-                    }
-                }
 
-                // 3. Orca Question Auto-Selection Log
-                Section("Orca 質問の選択肢 自動選択ログ (\(store.autonomy.autoDecisions.count))") {
-                    if store.autonomy.autoDecisions.isEmpty {
-                        Text("Orca エージェントから質問が届くと、Mem0 の記憶に基づいて自動で選択肢を選び、結果がここに記録されます。")
-                            .font(.footnote)
+                        if visibleProposals.isEmpty {
+                            ContentUnavailableView {
+                                Label(
+                                    store.settings.proposeOnlyMajorIssues
+                                        ? "対応が必要な不具合はありません"
+                                        : "改善案はまだありません",
+                                    systemImage: store.settings.proposeOnlyMajorIssues ? "checkmark.shield" : "lightbulb"
+                                )
+                            } description: {
+                                Text(
+                                    store.autonomy.lastProposalNote
+                                        ?? (store.settings.proposeOnlyMajorIssues
+                                            ? "大きな不具合や不整合がない場合は静かに待機します。"
+                                            : "上のボタンから Mem0 の記憶をもとに改善案と選択肢を作成できます。")
+                                )
+                            }
+                            .padding(.vertical, 24)
+                            .frame(maxWidth: .infinity)
+                            .appleContentCard(cornerRadius: 22)
+                        } else if displayMode == .deck {
+                            let safeIndex = min(deckIndex, visibleProposals.count - 1)
+                            proposalCard(
+                                visibleProposals[safeIndex],
+                                deckPosition: (safeIndex, visibleProposals.count)
+                            )
+                        } else {
+                            ForEach(visibleProposals) { proposal in
+                                proposalCard(proposal, deckPosition: nil)
+                            }
+                        }
+                    }
+
+                    // Auto-Selection Log
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("自動選択の履歴（\(store.autonomy.autoDecisions.count)）")
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .padding(.vertical, 4)
-                    } else {
-                        ForEach(store.autonomy.autoDecisions) { dec in
-                            autoDecisionRow(dec)
+                            .padding(.horizontal, 4)
+
+                        if store.autonomy.autoDecisions.isEmpty {
+                            Text("Orca からの質問に Mem0 の記憶で自動回答すると、ここに記録されます。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(16)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .appleContentCard(cornerRadius: 18)
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(Array(store.autonomy.autoDecisions.enumerated()), id: \.element.id) { idx, dec in
+                                    autoDecisionRow(dec)
+                                        .padding(14)
+                                    if idx < store.autonomy.autoDecisions.count - 1 {
+                                        Divider().padding(.leading, 14)
+                                    }
+                                }
+                            }
+                            .appleContentCard(cornerRadius: 20)
                         }
                     }
                 }
+                .padding(16)
             }
-            .listStyle(.insetGrouped)
+            .background(AppTheme.groupedBackground)
             .refreshable {
                 await store.refreshAutonomy()
                 await store.refreshMem0Health()
@@ -113,15 +141,19 @@ struct ImprovementsTabView: View {
                     Button {
                         Task { await store.generateProposals(count: 3) }
                     } label: {
-                        Image(systemName: "sparkles")
-                            .fontWeight(.semibold)
+                        Image(systemName: "lightbulb")
                     }
                     .disabled(store.autonomy.generatingProposals || store.autonomy.distillation.running)
-                    .accessibilityLabel("改善案を生成")
+                    .accessibilityLabel("改善案を確認")
                 }
             }
             .task {
                 await store.refreshAutonomy()
+            }
+            .onChange(of: visibleProposals.count) { _, newCount in
+                if newCount > 0 && deckIndex >= newCount {
+                    deckIndex = newCount - 1
+                }
             }
         }
     }
@@ -130,22 +162,21 @@ struct ImprovementsTabView: View {
         let dist = store.autonomy.distillation
         let memCount = store.mem0Health?.totalMemories ?? 0
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 if dist.running || store.autonomy.generatingProposals {
                     ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "sparkles")
-                        .foregroundStyle(AppTheme.live)
                 }
                 Text(
                     dist.running
                         ? "対話を Mem0 へ蒸留中…"
-                        : (store.autonomy.generatingProposals ? "改善案と自動選択を生成中…" : "Mem0 自律改善エンジン")
+                        : (store.autonomy.generatingProposals ? "改善案を確認中…" : "自律改善と自動選択")
                 )
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
                 Spacer()
-                StatusPill(text: "Mem0 \(memCount)件", tone: .done, monospaced: true)
+                Text("記憶 \(memCount)件")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
 
             Text(
@@ -153,9 +184,9 @@ struct ImprovementsTabView: View {
                     ? "処理中: \(dist.processedCount)件 · 新規記憶 +\(dist.memoriesAdded)件"
                     : (dist.lastRunAt != nil
                         ? "最終蒸留: スキャン \(dist.totalScanned)件 · 新規記憶 \(dist.memoriesAdded)件"
-                        : "過去の Orca / Antigravity 対話を Mem0 に蒸留し、改善案と最適選択肢を自動生成します。")
+                        : "過去の対話から好みや課題を整理し、必要に応じて改善案を提案します。")
             )
-            .font(.caption)
+            .font(.footnote)
             .foregroundStyle(.secondary)
 
             if let note = store.autonomy.lastProposalNote, !note.isEmpty, !store.autonomy.generatingProposals {
@@ -174,9 +205,9 @@ struct ImprovementsTabView: View {
                 Button {
                     Task { await store.triggerDistillation(force: false) }
                 } label: {
-                    Label(dist.running ? "蒸留中…" : "対話を蒸留", systemImage: "brain")
-                        .font(.footnote.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+                    Text(dist.running ? "蒸留中…" : "対話を蒸留")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 .buttonStyle(.bordered)
                 .disabled(dist.running || !store.runner.connected)
@@ -184,288 +215,294 @@ struct ImprovementsTabView: View {
                 Button {
                     Task { await store.generateProposals(count: 3) }
                 } label: {
-                    Label(
+                    Text(
                         store.autonomy.generatingProposals
                             ? "確認中…"
-                            : (store.settings.proposeOnlyMajorIssues ? "バグ・不整合を確認" : "改善案を生成"),
-                        systemImage: "sparkles"
+                            : (store.settings.proposeOnlyMajorIssues ? "不具合を確認" : "改善案を生成")
                     )
-                        .font(.footnote.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primaryButtonBackground)
-                .foregroundStyle(AppTheme.primaryButtonForeground)
+                .tint(AppTheme.accent)
                 .disabled(store.autonomy.generatingProposals || dist.running)
             }
         }
-        .padding(.vertical, 4)
+        .padding(16)
+        .appleContentCard(cornerRadius: 22)
     }
 
-    private func proposalCard(_ proposal: ImprovementProposal) -> some View {
+    private func proposalCard(
+        _ proposal: ImprovementProposal,
+        deckPosition: (index: Int, total: Int)?
+    ) -> some View {
         let isBusy = busyProposalId == proposal.id
         let eff = proposal.effectiveness
-        let effTone: StatusTone = {
-            switch eff?.grade {
-            case "high": return .done
-            case "medium": return .live
-            case "low": return .danger
-            default: return .neutral
-            }
-        }()
-        let statusTone: StatusTone = {
-            switch proposal.status {
-            case "applied", "selected": return .done
-            case "executing": return .live
-            case "failed": return .danger
-            default: return .neutral
-            }
-        }()
+        let isBasisExpanded = expandedBasisIds.contains(proposal.id)
+        let hasBasis = (eff?.basis.isEmpty == false) || !proposal.memoryBasis.isEmpty || (proposal.issueEvidence?.isEmpty == false)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            // Badges
-            HStack(spacing: 6) {
-                ProjectTag(name: proposal.projectName)
-                StatusPill(text: eff?.badgeLabel ?? "低優先 · 未評価", tone: effTone)
-                if let sev = proposal.severityLabel {
-                    StatusPill(text: sev, tone: .danger)
-                }
-                StatusPill(text: proposal.statusLabel, tone: statusTone)
-                Spacer()
-                if let conf = proposal.selectionConfidence {
-                    Text("\(conf)%")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            // Title & Problem
-            Text(proposal.title)
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(proposal.problem)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let ev = proposal.issueEvidence, !ev.isEmpty {
-                Text("検出根拠: \(ev)")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // Effectiveness evaluation evidence basis
-            if let eff, !eff.basis.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("効果評価の根拠")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        if let rate = eff.executionSuccessRate {
-                            Text("実行成功率 \(rate)%")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 16) {
+            // Quizlet Progress Rail in Deck Mode
+            if let pos = deckPosition {
+                QuizletProgressRail(
+                    title: "改善案",
+                    currentIndex: pos.index,
+                    totalCount: pos.total,
+                    accentColor: AppTheme.accent,
+                    onPrev: pos.total > 1 ? {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            deckIndex = (deckIndex - 1 + pos.total) % pos.total
                         }
-                        if let obs = eff.observedPassRate {
-                            Text("画面観測 \(obs)%")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                    } : nil,
+                    onNext: pos.total > 1 ? {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            deckIndex = (deckIndex + 1) % pos.total
                         }
-                    }
-                    ForEach(eff.basis, id: \.self) { line in
-                        Text("・\(line)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } : nil
+                )
+                Divider()
             }
 
-            // Mem0 Basis
-            if !proposal.memoryBasis.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Mem0 根拠")
-                        .font(.caption2.weight(.semibold))
+            // Upper Stage: Prompt Zone (Clean Apple Typography)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(proposal.projectName)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("·")
                         .foregroundStyle(.tertiary)
-                    ForEach(proposal.memoryBasis, id: \.self) { basis in
-                        Text("・\(basis)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    Text(eff?.badgeLabel ?? proposal.statusLabel)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(effColor(eff?.grade))
+                    if let sev = proposal.severityLabel {
+                        Text("·")
+                            .foregroundStyle(.tertiary)
+                        Text(sev)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(AppTheme.danger)
+                    }
+                    Spacer()
+                    if let conf = proposal.selectionConfidence {
+                        Text("\(conf)%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Text(proposal.title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(proposal.problem)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if hasBasis {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            if isBasisExpanded {
+                                expandedBasisIds.remove(proposal.id)
+                            } else {
+                                expandedBasisIds.insert(proposal.id)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isBasisExpanded ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                            Text(isBasisExpanded ? "根拠を閉じる" : "評価と Mem0 根拠を見る")
+                                .font(.footnote.weight(.medium))
+                        }
+                        .foregroundStyle(AppTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+
+                    if isBasisExpanded {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let ev = proposal.issueEvidence, !ev.isEmpty {
+                                Text("検出根拠: \(ev)")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.danger)
+                            }
+                            if let eff, !eff.basis.isEmpty {
+                                ForEach(eff.basis, id: \.self) { line in
+                                    Text("・\(line)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if !proposal.memoryBasis.isEmpty {
+                                Text("Mem0 根拠")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.top, 2)
+                                ForEach(proposal.memoryBasis, id: \.self) { basis in
+                                    Text("・\(basis)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppTheme.groupedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
             }
 
-            // Options with auto-selected option highlighted
-            VStack(alignment: .leading, spacing: 6) {
-                Text("選択肢（タップで切替）")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+            Divider()
 
-                ForEach(proposal.options) { opt in
+            // Lower Stage: Quizlet Numbered Choice Tiles (100% Apple Native)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("アプローチを選択")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                ForEach(Array(proposal.options.enumerated()), id: \.element.id) { idx, opt in
                     let isSelected = opt.id == proposal.selectedOptionId
-                    Button {
-                        guard !isBusy, proposal.status != "executing" else { return }
+                    AppleChoiceTile(
+                        number: idx + 1,
+                        title: opt.label,
+                        subtitle: opt.summary,
+                        detailLine: "+ \(opt.pros) / − \(opt.cons)",
+                        badgeLabel: isSelected ? (proposal.selectedBy == "user" ? "選択中" : "自動選択") : nil,
+                        isSelected: isSelected,
+                        disabled: isBusy || proposal.status == "executing"
+                    ) {
                         Task {
                             busyProposalId = proposal.id
                             await store.selectProposalOption(proposalId: proposal.id, optionId: opt.id)
                             busyProposalId = nil
                         }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(isSelected ? AppTheme.done : .secondary)
-                                Text(opt.label)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .multilineTextAlignment(.leading)
-                                Spacer()
-                                if isSelected {
-                                    Text(proposal.selectedBy == "user" ? "選択中" : "自動選択")
-                                        .font(.caption2.weight(.bold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(AppTheme.done, in: Capsule())
-                                        .foregroundStyle(.white)
-                                }
-                            }
-                            Text(opt.summary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.leading)
-                            Text("+ \(opt.pros) / - \(opt.cons)")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            isSelected ? AppTheme.doneSurface : AppTheme.subtleFill,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(isSelected ? AppTheme.done : Color.clear, lineWidth: 1.5)
-                        )
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
-            // Selection Reason Box
-            if let opt = proposal.selectedOption, let reason = proposal.selectionReason, !reason.isEmpty {
+            if let reason = proposal.selectionReason, !reason.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(
-                        proposal.selectedBy == "user" ? "選択中: \(opt.label)" : "自動選択結果: \(opt.label)",
-                        systemImage: "checkmark.seal.fill"
-                    )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.live)
-
+                    Text(proposal.selectedBy == "user" ? "選択中の理由" : "自動選択の理由")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                     Text(reason)
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
-
                     if let summary = proposal.executionSummary, !summary.isEmpty {
                         Text("実行状況: \(summary)")
-                            .font(.caption.weight(.medium))
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.top, 2)
                     }
                 }
-                .padding(10)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.liveSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(AppTheme.groupedBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
 
-            // Execute CTA
-            if proposal.status != "executing" && proposal.status != "applied" {
-                Button {
-                    Task {
-                        busyProposalId = proposal.id
-                        await store.executeProposal(proposalId: proposal.id)
-                        busyProposalId = nil
-                    }
-                } label: {
-                    HStack {
-                        if isBusy {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "play.fill")
+            // Action Footer
+            HStack(spacing: 10) {
+                if proposal.status != "executing" && proposal.status != "applied" {
+                    Button {
+                        Task {
+                            busyProposalId = proposal.id
+                            await store.executeProposal(proposalId: proposal.id)
+                            busyProposalId = nil
                         }
-                        Text("選択案を Orca で実行")
-                            .font(.subheadline.weight(.semibold))
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isBusy {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.caption)
+                            }
+                            Text("選択案を Orca で実行")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 42)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.accent)
+                    .disabled(isBusy || proposal.selectedOption == nil)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primaryButtonBackground)
-                .foregroundStyle(AppTheme.primaryButtonForeground)
-                .disabled(isBusy || proposal.selectedOption == nil)
+
+                if proposal.status != "dismissed" && proposal.status != "applied" {
+                    Button {
+                        Task { await store.dismissProposal(proposalId: proposal.id) }
+                    } label: {
+                        Text("見送る")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minWidth: 72, minHeight: 42)
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
         }
-        .padding(.vertical, 6)
-        .opacity(eff?.demoted == true ? 0.72 : 1.0)
+        .padding(18)
+        .appleContentCard(cornerRadius: 22)
+        .opacity(eff?.demoted == true ? 0.78 : 1.0)
+    }
+
+    private func effColor(_ grade: String?) -> Color {
+        switch grade {
+        case "high": return AppTheme.done
+        case "medium": return AppTheme.accent
+        case "low": return AppTheme.danger
+        default: return .secondary
+        }
     }
 
     private func autoDecisionRow(_ dec: AutoDecisionRecord) -> some View {
-        let tone: StatusTone = {
+        let color: Color = {
             switch dec.status {
-            case "auto_sent", "completed_no_action": return .done
-            case "skipped_unsafe": return .alert
-            case "failed": return .danger
-            default: return .live
+            case "auto_sent", "completed_no_action": return AppTheme.done
+            case "skipped_unsafe": return AppTheme.alert
+            case "failed": return AppTheme.danger
+            default: return AppTheme.accent
             }
         }()
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                ProjectTag(name: dec.projectName)
-                StatusPill(text: dec.statusLabel, tone: tone)
+                Text(dec.projectName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("·")
+                    .foregroundStyle(.tertiary)
+                Text(dec.statusLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(color)
                 Spacer()
                 Text("\(dec.confidence)%")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
             }
 
             Text(dec.questionHeadline)
-                .font(.subheadline.weight(.semibold))
-            Text(dec.questionSummary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.subheadline.weight(.medium))
 
             if let label = dec.selectedLabel {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("選択案: \(label)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(dec.reason)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text("選択: \(label) — \(dec.reason)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if dec.status == "suggested" && store.runner.connected {
                 Button {
                     Task { await store.autoSelectOrcaSession(sessionId: dec.sessionId, sendNow: true) }
                 } label: {
-                    Label("この選択で Orca へ送信", systemImage: "paperplane.fill")
+                    Text("この選択で送信")
                         .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accent)
+                .controlSize(.small)
+                .padding(.top, 2)
             }
         }
-        .padding(.vertical, 4)
     }
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Focused sheet for answering or dismissing an Orca orchestration inbox question.
+/// Clean Apple Native sheet for answering an Orca inbox question with a Liquid Glass reply dock.
 struct InboxQuestionSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -14,34 +14,32 @@ struct InboxQuestionSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 8) {
-                        StatusPill(text: "Orca 質問", tone: .alert)
-                        if let from = question.from, !from.isEmpty {
-                            Text(from)
-                                .font(.caption.monospaced())
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(AppTheme.alert)
+                                .frame(width: 8, height: 8)
+                            Text(question.from?.isEmpty == false ? question.from! : "Orca 質問")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                            Spacer()
+                            Text(DateFormatting.relativeString(fromISO: question.createdAt))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.tertiary)
                         }
-                        Spacer()
-                        Text(DateFormatting.relativeString(fromISO: question.createdAt))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
 
-                    VStack(alignment: .leading, spacing: 10) {
                         if !question.subject.isEmpty {
                             Text(question.subject)
-                                .font(.title3.weight(.bold))
+                                .font(.title3.weight(.semibold))
                         }
+
                         MarkdownTextView(source: question.body)
                     }
-                    .padding(16)
-                    .background(AppTheme.alertSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(AppTheme.alertBorder.opacity(0.65), lineWidth: 1)
-                    )
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .appleContentCard(cornerRadius: 22)
 
                     Button(role: .destructive) {
                         Task {
@@ -49,7 +47,7 @@ struct InboxQuestionSheet: View {
                             dismiss()
                         }
                     } label: {
-                        Label("この質問を無視する", systemImage: "eye.slash")
+                        Text("この質問をスキップ")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -68,32 +66,28 @@ struct InboxQuestionSheet: View {
                 HStack(alignment: .bottom, spacing: 10) {
                     TextField("返信を入力…", text: $replyText, axis: .vertical)
                         .lineLimit(1 ... 4)
-                        .padding(.horizontal, 14)
+                        .padding(.leading, 14)
                         .padding(.vertical, 10)
-                        .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .stroke(AppTheme.hairline.opacity(0.6), lineWidth: 1)
-                        )
 
                     Button {
                         Task { await send() }
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 36))
-                            .foregroundStyle(canSend ? AppTheme.alert : Color.secondary.opacity(0.35))
-                            .background(Circle().fill(canSend ? AppTheme.alertInk : Color.clear).padding(4))
+                            .font(.system(size: 34))
+                            .foregroundStyle(canSend ? AppTheme.accent : Color.secondary.opacity(0.32))
                     }
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
+                    .padding(.trailing, 4)
+                    .padding(.bottom, 2)
                     .disabled(!canSend)
                     .accessibilityLabel("返信を送信")
                 }
+                .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), prominent: true)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.regularMaterial)
-                .overlay(alignment: .top) { Divider() }
+                .padding(.top, 6)
+                .padding(.bottom, 10)
             }
-            .navigationTitle("Orca インボックス")
+            .navigationTitle("インボックス")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

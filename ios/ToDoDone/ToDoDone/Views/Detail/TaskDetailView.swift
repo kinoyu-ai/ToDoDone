@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// Native push detail screen for a `todoo` task:
-/// 6-step pipeline indicator, segmented views (Spec / Iterations / Chat / Events),
-/// and a thumb-reachable context-aware bottom action bar.
+/// Native Apple detail screen for a `todoo` task with floating Liquid Glass bottom action bar.
 struct TaskDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -79,9 +77,9 @@ struct TaskDetailView: View {
                             iterationsSection
                         case .chat:
                             ContentUnavailableView(
-                                "Orca 会話がまだありません",
+                                "会話はまだありません",
                                 systemImage: "bubble.left.and.bubble.right",
-                                description: Text("制作が開始されるとここにエージェントとの会話が表示されます。")
+                                description: Text("制作が始まるとエージェントとの会話がここに表示されます。")
                             )
                             .padding(.top, 24)
                         case .logs:
@@ -118,7 +116,7 @@ struct TaskDetailView: View {
                         Button {
                             Task { await store.dismissTaskQuestion(id: taskId) }
                         } label: {
-                            Label("質問を無視", systemImage: "eye.slash")
+                            Label("質問をスキップ", systemImage: "eye.slash")
                         }
                     }
                     Divider()
@@ -167,8 +165,6 @@ struct TaskDetailView: View {
         return segs
     }
 
-    // MARK: - Header & 6-step Pipeline
-
     private var headerCard: some View {
         let meta = StatusMeta.display(for: status)
         return VStack(alignment: .leading, spacing: 12) {
@@ -180,21 +176,20 @@ struct TaskDetailView: View {
                 Spacer()
                 if let iter = detail?.currentIteration ?? summaryTask?.currentIteration,
                    let maxIter = detail?.maxIterations ?? summaryTask?.maxIterations, iter > 0 {
-                    Text("Loop \(iter)/\(maxIter)")
+                    Text("ループ \(iter)/\(maxIter)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
 
-            // Clean 6-step progress bar
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 ForEach(Array(StatusMeta.pipelineSteps.enumerated()), id: \.offset) { idx, label in
                     let reached = meta.stepIndex > idx
                     let current = meta.stepIndex == idx + 1 && meta.active
                     VStack(spacing: 4) {
                         Capsule()
-                            .fill(reached ? (status == .done ? AppTheme.done : AppTheme.live) : AppTheme.subtleFill)
-                            .frame(height: 5)
+                            .fill(reached ? (status == .done ? AppTheme.done : AppTheme.accent) : AppTheme.subtleFill)
+                            .frame(height: 4)
                             .opacity(current ? 0.75 : 1)
                         Text(label)
                             .font(.caption2)
@@ -213,41 +208,39 @@ struct TaskDetailView: View {
                         .font(.footnote)
                         .foregroundStyle(.primary)
                 }
-                .padding(10)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.dangerSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(AppTheme.dangerSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
-        .padding(14)
-        .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(16)
+        .appleContentCard(cornerRadius: 20)
     }
-
-    // MARK: - Spec Section
 
     private var specSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("元のアイデアメモ")
+                Text("アイデアメモ")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(memoText)
                     .font(.body)
                     .textSelection(.enabled)
             }
-            .padding(14)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .appleContentCard(cornerRadius: 20)
 
             if let specMd = detail?.specMarkdown, !specMd.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("プロダクト仕様書 (SPEC.md)")
+                    Text("プロダクト仕様書")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                     MarkdownTextView(source: specMd)
                 }
-                .padding(14)
+                .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .appleContentCard(cornerRadius: 20)
             } else if isLoading {
                 ProgressView("詳細を読み込み中…")
                     .frame(maxWidth: .infinity)
@@ -263,21 +256,20 @@ struct TaskDetailView: View {
                         if isGeneratingSpec {
                             ProgressView().controlSize(.small)
                         } else {
-                            Label("ローカル LLM で仕様書プレビューを作る", systemImage: "sparkles")
-                                .font(.subheadline.weight(.semibold))
+                            Label("仕様書プレビューを作る", systemImage: "doc.text")
+                                .font(.subheadline.weight(.medium))
                         }
                     }
                     .buttonStyle(.bordered)
+                    .tint(AppTheme.accent)
                     .disabled(isGeneratingSpec)
                 }
-                .padding(14)
+                .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .appleContentCard(cornerRadius: 20)
             }
         }
     }
-
-    // MARK: - Iterations Section
 
     private var iterationsSection: some View {
         let iterations = detail?.iterations ?? []
@@ -286,7 +278,7 @@ struct TaskDetailView: View {
                 ContentUnavailableView(
                     "改善ループはまだありません",
                     systemImage: "arrow.triangle.2.circlepath",
-                    description: Text("制作と自動テストが進むと、各ループの評価スコアとテスト結果がここに記録されます。")
+                    description: Text("制作と自動テストが進むと、各ループの評価とテスト結果がここに記録されます。")
                 )
                 .padding(.top, 20)
             } else {
@@ -303,8 +295,8 @@ struct TaskDetailView: View {
                                 Spacer()
                                 if let score = iter.feedback?.score {
                                     Text("\(Int(score)) 点")
-                                        .font(.subheadline.weight(.bold).monospacedDigit())
-                                        .foregroundStyle(score >= 80 ? AppTheme.done : AppTheme.alertBorder)
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(score >= 80 ? AppTheme.done : AppTheme.alert)
                                 }
                             }
 
@@ -340,25 +332,22 @@ struct TaskDetailView: View {
                                     HStack(spacing: 6) {
                                         ForEach(report.commands) { cmd in
                                             StatusPill(
-                                                text: "\(cmd.label): \(cmd.passed ? "PASS" : "FAIL")",
-                                                tone: cmd.passed ? .done : .danger,
-                                                monospaced: true
+                                                text: "\(cmd.label): \(cmd.passed ? "合格" : "失敗")",
+                                                tone: cmd.passed ? .done : .danger
                                             )
                                         }
                                     }
                                 }
                             }
                         }
-                        .padding(14)
+                        .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .appleContentCard(cornerRadius: 20)
                     }
                 }
             }
         }
     }
-
-    // MARK: - Logs Section
 
     private var logsSection: some View {
         let events = detail?.events ?? []
@@ -372,12 +361,12 @@ struct TaskDetailView: View {
                         HStack(alignment: .top, spacing: 10) {
                             Circle()
                                 .fill(eventColor(ev.level))
-                                .frame(width: 8, height: 8)
+                                .frame(width: 7, height: 7)
                                 .padding(.top, 6)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
-                                    Text(ev.phase.uppercased())
-                                        .font(.caption2.weight(.semibold).monospaced())
+                                    Text(ev.phase)
+                                        .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.secondary)
                                     Spacer()
                                     Text(DateFormatting.shortTime(fromISO: ev.createdAt))
@@ -394,8 +383,8 @@ struct TaskDetailView: View {
                         }
                     }
                 }
-                .padding(14)
-                .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(16)
+                .appleContentCard(cornerRadius: 20)
             }
         }
     }
@@ -404,12 +393,10 @@ struct TaskDetailView: View {
         switch level {
         case "success": return AppTheme.done
         case "error": return AppTheme.danger
-        case "warn": return AppTheme.alertBorder
-        default: return AppTheme.live
+        case "warn": return AppTheme.alert
+        default: return AppTheme.accent
         }
     }
-
-    // MARK: - Bottom Action Bar
 
     private var bottomActionBar: some View {
         HStack(spacing: 10) {
@@ -419,7 +406,7 @@ struct TaskDetailView: View {
                 } label: {
                     Label("実行を停止", systemImage: "stop.fill")
                         .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(AppTheme.danger)
@@ -428,24 +415,22 @@ struct TaskDetailView: View {
                     Button {
                         Task { await store.startTask(id: taskId) }
                     } label: {
-                        Label("今すぐ自動制作", systemImage: "play.fill")
+                        Label("今すぐ制作", systemImage: "play.fill")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity, minHeight: 42)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.primaryButtonBackground)
-                    .foregroundStyle(AppTheme.primaryButtonForeground)
+                    .tint(AppTheme.accent)
                 } else {
                     Button {
                         showFeedbackSheet = true
                     } label: {
                         Label("追加フィードバック", systemImage: "bubble.and.pencil")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity, minHeight: 42)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.primaryButtonBackground)
-                    .foregroundStyle(AppTheme.primaryButtonForeground)
+                    .tint(AppTheme.accent)
                 }
 
                 if status != .done {
@@ -454,17 +439,18 @@ struct TaskDetailView: View {
                     } label: {
                         Label("完了", systemImage: "checkmark")
                             .font(.subheadline.weight(.semibold))
-                            .frame(minWidth: 86, minHeight: 44)
+                            .frame(minWidth: 84, minHeight: 42)
                     }
                     .buttonStyle(.bordered)
                     .tint(AppTheme.done)
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.regularMaterial)
-        .overlay(alignment: .top) { Divider() }
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), prominent: true)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
     }
 
     private var feedbackComposerSheet: some View {
@@ -476,8 +462,8 @@ struct TaskDetailView: View {
 
                 TextField("例: 検索結果の件数も表示してほしい", text: $feedbackText, axis: .vertical)
                     .lineLimit(4 ... 8)
-                    .padding(12)
-                    .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(14)
+                    .appleContentCard(cornerRadius: 18)
 
                 Spacer()
             }
