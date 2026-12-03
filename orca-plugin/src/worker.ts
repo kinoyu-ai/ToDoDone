@@ -1,5 +1,6 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type {
+  ActiveTranscriptInfo,
   AutoDecisionItem,
   MatchedAgentInfo,
   Mem0HealthSummary,
@@ -10,7 +11,7 @@ import type {
 
 const DEFAULT_SERVER_URL = 'http://192.168.1.109:3770'
 const DEFAULT_POLL_SEC = 15
-const CACHE_KEY = 'last_todoo_context_v1'
+const CACHE_KEY = 'last_todoo_context_v2'
 
 type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{
   ok: boolean
@@ -45,6 +46,7 @@ function emptyPayload(serverUrl: string, workspaceLabel: string | null, error: s
     workspaceLabel,
     matchedProjectName: workspaceLabel,
     matchedAgents: [],
+    activeTranscript: null,
     sessionAutoDecisions: [],
     recentAutoDecisions: [],
     projectProposals: [],
@@ -64,12 +66,13 @@ function emptyPayload(serverUrl: string, workspaceLabel: string | null, error: s
 interface RawContextResponse {
   matchedProjectName?: string | null
   matchedAgents?: MatchedAgentInfo[]
+  activeTranscript?: ActiveTranscriptInfo | null
   sessionAutoDecisions?: AutoDecisionItem[]
   recentAutoDecisions?: AutoDecisionItem[]
   projectProposals?: ProposalItem[]
   recentProposals?: ProposalItem[]
   memories?: Mem0MemoryEntry[]
-  mem0Health?: Mem0HealthSummary
+  mem0Health?: Mem0HealthSummary & { totalMemories?: number | null }
   settings?: TodooContextPayload['settings']
   updatedAt?: string
 }
@@ -125,44 +128,69 @@ async function resolveFocusedWorkspaceInfo(orca: OrcaWorkerApi): Promise<{
   return { workspaceId, projectName, workspaceLabel, sessionIds }
 }
 
-async function updateStatusBar(orca: OrcaWorkerApi, payload: TodooContextPayload): Promise<void> {
-  if (!orca.host.has('statusBar.update')) return
-
-  const wsCount = payload.sessionAutoDecisions.length
-  const totalCount = payload.recentAutoDecisions.length
+export function formatStatusBarFromPayload(payload: TodooContextPayload): {
+  text: string
+  tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+  tooltip: string
+} {
+  const wsAutoSent = payload.sessionAutoDecisions.filter((d) => d.sentToOrca)
+  const allAutoSent = payload.recentAutoDecisions.filter((d) => d.sentToOrca)
   const memCount = payload.mem0Health.memoryCount
-  const latest = payload.sessionAutoDecisions[0] ?? payload.recentAutoDecisions[0] ?? null
-
-  let text = 'todoo · Mem0'
-  let tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' = 'neutral'
-  let tooltip = 'todoo の自動選択履歴と Mem0 記憶'
+  const latest =
+    wsAutoSent[0] ??
+    payload.sessionAutoDecisions[0] ??
+    allAutoSent[0] ??
+    payload.recentAutoDecisions[0] ??
+    null
 
   if (!payload.connected) {
-    text = 'todoo オフライン'
-    tone = 'warning'
-    tooltip = payload.error ? `todoo サーバー未接続: ${payload.error}` : 'todoo サーバーに接続できません'
-  } else {
-    const countLabel = wsCount > 0 ? `自動選択 ${wsCount}` : totalCount > 0 ? `自動選択 ${totalCount}` : '自動選択 0'
-    const memLabel = payload.mem0Health.ok ? `Mem0 ${memCount}` : 'Mem0 停止'
-    text = `${countLabel} · ${memLabel}`
-
-    if (latest) {
-      if (latest.status === 'auto_sent') tone = 'accent'
-      else if (latest.status === 'completed_no_action') tone = 'success'
-      else if (latest.status === 'skipped_unsafe' || latest.status === 'failed') tone = 'warning'
-      const choiceText = latest.selectedLabel ? `「${latest.selectedLabel}」` : ''
-      tooltip = `[${latest.projectName}] ${choiceText} (${latest.confidence}%): ${latest.reason}`
-    } else if (payload.mem0Health.ok) {
-      tooltip = `Mem0 記憶 ${memCount}件（現在のワークスペースに自動選択履歴なし）`
+    return {
+      text: 'AUTO オフライン',
+      tone: 'warning',
+      tooltip: payload.error
+        ? `todoo サーバー未接続: ${payload.error}`
+        : 'todoo サーバーに接続できません'
     }
   }
 
+  const text =
+    wsAutoSent.length > 0
+      ? `AUTO (${wsAutoSent.length}) · Mem0 ${memCount}`
+      : allAutoSent.length > 0
+        ? `AUTO · Mem0 ${memCount}`
+        : `AUTO 0 · Mem0 ${memCount}`
+
+  let tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' = 'neutral'
+  let tooltip = `Mem0 記憶 ${memCount}件（現在のワークスペースに AUTO 自動送信履歴なし）`
+
+  if (latest) {
+    if (latest.status === 'auto_sent') tone = 'accent'
+    else if (latest.status === 'completed_no_action') tone = 'success'
+    else if (latest.status === 'skipped_unsafe' || latest.status === 'failed') tone = 'warning'
+
+    const lines = [
+      `AUTO [${latest.projectName}] 信頼度 ${latest.confidence}%`,
+      latest.selectedLabel ? `選択: ${latest.selectedLabel}` : latest.questionHeadline,
+      `理由: ${latest.reason}`
+    ]
+    if (latest.memoryBasis.length > 0) {
+      lines.push(`Mem0: ${latest.memoryBasis.slice(0, 2).join(' / ')}`)
+    }
+    tooltip = lines.join('\n')
+  }
+
+  return { text, tone, tooltip }
+}
+
+async function updateStatusBar(orca: OrcaWorkerApi, payload: TodooContextPayload): Promise<void> {
+  if (!orca.host.has('statusBar.update')) return
+  const bar = formatStatusBarFromPayload(payload)
   try {
     await orca.host.call('statusBar.update', {
       id: 'todoo-status',
-      text,
-      tone,
-      tooltip
+      text: bar.text,
+      tone: bar.tone,
+      tooltip: bar.tooltip
     })
   } catch {
     // Headless runtime or desktop status bar unavailable
@@ -171,7 +199,7 @@ async function updateStatusBar(orca: OrcaWorkerApi, payload: TodooContextPayload
 
 async function fetchTodooContext(
   orca: OrcaWorkerApi,
-  opts: { memoryQuery?: string; signal?: AbortSignal } = {}
+  opts: { memoryQuery?: string; includeTranscript?: boolean; signal?: AbortSignal } = {}
 ): Promise<TodooContextPayload> {
   const rawUrl = await orca.settings.get('serverUrl').catch(() => DEFAULT_SERVER_URL)
   const serverUrl = normalizeBaseUrl(rawUrl)
@@ -186,13 +214,16 @@ async function fetchTodooContext(
   if (opts.memoryQuery && opts.memoryQuery.trim()) {
     qs.set('memoryQuery', opts.memoryQuery.trim())
   }
+  if (opts.includeTranscript) {
+    qs.set('includeTranscript', '1')
+  }
   qs.set('memoryLimit', '14')
 
   const url = `${serverUrl}/api/orca/context?${qs.toString()}`
   const fetcher: FetchLike = customFetcher ?? ((u, init) => fetch(u, init))
 
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 6000)
+  const timeout = setTimeout(() => controller.abort(), opts.includeTranscript ? 10000 : 6000)
   const onOuterAbort = () => controller.abort()
   opts.signal?.addEventListener('abort', onOuterAbort, { once: true })
 
@@ -202,7 +233,7 @@ async function fetchTodooContext(
       throw new Error(`HTTP ${res.status}`)
     }
     const data = (await res.json()) as RawContextResponse
-    const rawMem = data.mem0Health as (Mem0HealthSummary & { totalMemories?: number | null }) | undefined
+    const rawMem = data.mem0Health
     const memoriesList = Array.isArray(data.memories) ? data.memories : []
     const resolvedMemCount =
       typeof rawMem?.memoryCount === 'number'
@@ -210,6 +241,7 @@ async function fetchTodooContext(
         : typeof rawMem?.totalMemories === 'number'
           ? rawMem.totalMemories
           : memoriesList.length
+
     const payload: TodooContextPayload = {
       serverUrl,
       connected: true,
@@ -217,6 +249,7 @@ async function fetchTodooContext(
       workspaceLabel: ws.workspaceLabel,
       matchedProjectName: data.matchedProjectName ?? ws.projectName ?? ws.workspaceLabel,
       matchedAgents: Array.isArray(data.matchedAgents) ? data.matchedAgents : [],
+      activeTranscript: data.activeTranscript ?? null,
       sessionAutoDecisions: Array.isArray(data.sessionAutoDecisions) ? data.sessionAutoDecisions : [],
       recentAutoDecisions: Array.isArray(data.recentAutoDecisions) ? data.recentAutoDecisions : [],
       projectProposals: Array.isArray(data.projectProposals) ? data.projectProposals : [],
@@ -264,11 +297,19 @@ async function fetchTodooContext(
 export default function activate(orca: OrcaWorkerApi): void {
   let activeQuery = ''
 
-  const refreshAndBroadcast = async (memoryQuery?: string, signal?: AbortSignal): Promise<TodooContextPayload> => {
+  const refreshAndBroadcast = async (
+    memoryQuery?: string,
+    includeTranscript = true,
+    signal?: AbortSignal
+  ): Promise<TodooContextPayload> => {
     if (typeof memoryQuery === 'string') {
       activeQuery = memoryQuery
     }
-    const payload = await fetchTodooContext(orca, { memoryQuery: activeQuery, signal })
+    const payload = await fetchTodooContext(orca, {
+      memoryQuery: activeQuery,
+      includeTranscript,
+      signal
+    })
     orca.panels.post('context.updated', payload)
     return payload
   }
@@ -276,24 +317,26 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('context.get', async (input, { signal }) => {
     return await fetchTodooContext(orca, {
       memoryQuery: input?.memoryQuery ?? activeQuery,
+      includeTranscript: input?.includeTranscript !== false,
       signal
     })
   })
 
   orca.commands.register('todoo.refresh', async (_args, { signal }) => {
-    const data = await refreshAndBroadcast(activeQuery, signal)
+    const data = await refreshAndBroadcast(activeQuery, true, signal)
     if (!data.connected) {
       return `todoo サーバー未接続: ${data.error ?? 'offline'}`
     }
-    return `最新化完了: 自動選択 ${data.sessionAutoDecisions.length}件 (全体 ${data.recentAutoDecisions.length}件) / Mem0 ${data.mem0Health.memoryCount}件`
+    const wsSent = data.sessionAutoDecisions.filter((d) => d.sentToOrca).length
+    return `AUTO 最新化完了: このワークスペース ${wsSent}件 / Mem0 ${data.mem0Health.memoryCount}件`
   })
 
   orca.events.on('workspace.changed', async () => {
-    await refreshAndBroadcast(activeQuery)
+    await refreshAndBroadcast(activeQuery, true)
   })
 
   orca.events.on('agent.status.changed', async () => {
-    await refreshAndBroadcast(activeQuery)
+    await refreshAndBroadcast(activeQuery, true)
   })
 
   const restartPolling = async () => {
@@ -304,16 +347,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     const rawInterval = await orca.settings.get('pollIntervalSec').catch(() => DEFAULT_POLL_SEC)
     const ms = clampPollMs(rawInterval)
     pollTimer = setInterval(() => {
-      void refreshAndBroadcast(activeQuery)
+      void refreshAndBroadcast(activeQuery, false)
     }, ms)
+    if (typeof (pollTimer as { unref?: () => void }).unref === 'function') {
+      ;(pollTimer as { unref: () => void }).unref()
+    }
   }
 
   orca.settings.onDidChange(() => {
     void restartPolling()
-    void refreshAndBroadcast(activeQuery)
+    void refreshAndBroadcast(activeQuery, true)
   })
 
-  void refreshAndBroadcast('')
+  void refreshAndBroadcast('', false)
   void restartPolling()
 }
 

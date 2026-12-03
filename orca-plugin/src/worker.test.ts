@@ -1,11 +1,12 @@
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
+import { matchAutoDecisionForMessage } from './panel'
 
 afterEach(() => {
   main.setWorkerFetcherForTests(null)
 })
 
-test('fetches todoo context for focused workspace and updates Orca status bar', async () => {
+test('fetches todoo context with transcript and updates Orca status bar with AUTO label', async () => {
   const requestedUrls: string[] = []
   main.setWorkerFetcherForTests(async (url) => {
     requestedUrls.push(url)
@@ -15,6 +16,16 @@ test('fetches todoo context for focused workspace and updates Orca status bar', 
       json: async () => ({
         matchedProjectName: 'ToDoDone',
         matchedAgents: [],
+        activeTranscript: {
+          sessionId: 'sess-123',
+          agent: 'antigravity',
+          state: 'done',
+          title: '開発チャット',
+          entries: [
+            { index: 0, role: 'user', text: '続行してください' },
+            { index: 1, role: 'assistant', text: '完了しました。' }
+          ]
+        },
         sessionAutoDecisions: [
           {
             id: 'd-1',
@@ -36,7 +47,7 @@ test('fetches todoo context for focused workspace and updates Orca status bar', 
         projectProposals: [],
         recentProposals: [],
         memories: [{ id: 'm-1', memory: '確認なしで進める' }],
-        mem0Health: { ok: true, enabled: true, memoryCount: 313 }
+        mem0Health: { ok: true, enabled: true, totalMemories: 363, memoryCount: 363 }
       })
     }
   })
@@ -81,16 +92,30 @@ test('fetches todoo context for focused workspace and updates Orca status bar', 
   })
 
   const worker = await mountWorker(main, { host })
-  const res = await worker.request('context.get', { forceRefresh: true })
+  try {
+    const res = await worker.request('context.get', { includeTranscript: true, forceRefresh: true })
 
-  assert.equal(res.connected, true)
-  assert.equal(res.matchedProjectName, 'ToDoDone')
-  assert.equal(res.sessionAutoDecisions.length, 1)
-  assert.equal(res.mem0Health.memoryCount, 313)
-  assert.ok(requestedUrls.some((u) => u.includes('/api/orca/context') && u.includes('project=ToDoDone')))
-  assert.ok(requestedUrls.some((u) => u.includes('sessionIds=sess-123')))
-  assert.ok(worker.host.callsOf('statusBar.update').length >= 1)
-  assert.deepEqual(worker.refusals, [])
+    assert.equal(res.connected, true)
+    assert.equal(res.matchedProjectName, 'ToDoDone')
+    assert.equal(res.activeTranscript?.entries.length, 2)
+    assert.equal(res.mem0Health.memoryCount, 363)
+    assert.ok(requestedUrls.some((u) => u.includes('includeTranscript=1')))
 
-  await worker.deactivate()
+    const barCalls = worker.host.callsOf('statusBar.update')
+    assert.ok(barCalls.length >= 1)
+    const latestBar = barCalls[barCalls.length - 1] as { text?: string; tooltip?: string }
+    assert.match(latestBar.text ?? '', /^AUTO \(1\)/)
+    assert.match(latestBar.tooltip ?? '', /過去方針に一致/)
+    assert.deepEqual(worker.refusals, [])
+
+    // Verify chat message -> AUTO decision matching helper
+    const hit = matchAutoDecisionForMessage('sess-123', '続行してください', res.sessionAutoDecisions)
+    assert.equal(hit?.id, 'd-1')
+    assert.equal(
+      matchAutoDecisionForMessage('sess-123', '手動入力の別文言', res.sessionAutoDecisions),
+      null
+    )
+  } finally {
+    await worker.deactivate()
+  }
 })

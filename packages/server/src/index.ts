@@ -850,11 +850,58 @@ export function createAppServer(options: ServerOptions = {}) {
             ? mem0Health.totalMemories
             : memories.length;
 
+        // Optional live transcript for the focused session so Orca's HTML plugin panel can
+        // display messages with inline `AUTO` hover badges right inside PC Orca Desktop.
+        const includeTranscript =
+          url.searchParams.get('includeTranscript') === '1' ||
+          url.searchParams.get('includeTranscript') === 'true';
+        const activeTranscriptSessionId =
+          rawSessionId ||
+          rawSessionIds[0] ||
+          matchedAgents[0]?.sessionId ||
+          sessionAutoDecisions[0]?.sessionId ||
+          null;
+        let activeTranscript: {
+          sessionId: string;
+          agent: string;
+          state: string;
+          title: string | null;
+          entries: Array<{ index: number; role: string; text: string }>;
+        } | null = null;
+
+        if (includeTranscript && activeTranscriptSessionId && hub.isRunnerConnected()) {
+          try {
+            const tr = await hub.callRunnerRpc<OrcaSessionTranscript>(
+              'orca_read_session',
+              { sessionId: activeTranscriptSessionId, limit: 35 },
+              10_000,
+            );
+            const msgEntries = (tr.entries ?? [])
+              .filter((e) => e.kind === 'message' && typeof e.text === 'string' && e.text.trim().length > 0)
+              .slice(-24)
+              .map((e) => ({
+                index: e.index,
+                role: e.role || 'assistant',
+                text: e.text!.trim().slice(0, 2200),
+              }));
+            activeTranscript = {
+              sessionId: tr.orcaSessionId || activeTranscriptSessionId,
+              agent: tr.agent || 'agent',
+              state: tr.state || 'done',
+              title: tr.title ?? null,
+              entries: msgEntries,
+            };
+          } catch {
+            // Non-fatal: panel still shows AUTO decisions & Mem0 without transcript
+          }
+        }
+
         sendJson(res, 200, {
           matchedProjectName,
           matchedWorkspaceId,
           matchedSessionIds: Array.from(sessionIdSet),
           matchedAgents: matchedAgents.slice(0, 10),
+          activeTranscript,
           sessionAutoDecisions,
           recentAutoDecisions: allDecisions.slice(0, 25),
           projectProposals,

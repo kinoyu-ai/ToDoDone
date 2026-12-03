@@ -34,6 +34,7 @@ import {
   readOrcaSessionTranscript,
   replyToOrcaInboxMessage,
   sendMessageToOrcaSession,
+  updateWorktreeComment,
 } from './orca.js';
 import { executeTaskPipeline } from './pipeline.js';
 
@@ -483,6 +484,16 @@ class ToDoDoneRunner {
           };
           result = await launchOrcaAgent({ worktreeId, agent, prompt });
           setTimeout(() => void this.pushOverview(), 1500);
+          break;
+        }
+        case 'orca_set_worktree_comment': {
+          const { worktreeId, comment, status } = payload as {
+            worktreeId: string;
+            comment: string;
+            status?: string;
+          };
+          await updateWorktreeComment(worktreeId, comment, status);
+          result = { ok: true };
           break;
         }
       }

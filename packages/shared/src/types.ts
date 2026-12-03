@@ -760,7 +760,8 @@ export type RunnerRpcMethod =
   | 'orca_read_session'
   | 'orca_send_message'
   | 'orca_reply_inbox'
-  | 'orca_launch_session';
+  | 'orca_launch_session'
+  | 'orca_set_worktree_comment';
 
 export type RunTaskMode =
   | 'full'

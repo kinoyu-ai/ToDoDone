@@ -72,6 +72,20 @@ export interface MatchedAgentInfo {
   } | null
 }
 
+export interface ActiveTranscriptEntry {
+  index: number
+  role: string
+  text: string
+}
+
+export interface ActiveTranscriptInfo {
+  sessionId: string
+  agent: string
+  state: string
+  title: string | null
+  entries: ActiveTranscriptEntry[]
+}
+
 export interface TodooContextPayload {
   serverUrl: string
   connected: boolean
@@ -79,6 +93,7 @@ export interface TodooContextPayload {
   workspaceLabel: string | null
   matchedProjectName: string | null
   matchedAgents: MatchedAgentInfo[]
+  activeTranscript: ActiveTranscriptInfo | null
   sessionAutoDecisions: AutoDecisionItem[]
   recentAutoDecisions: AutoDecisionItem[]
   projectProposals: ProposalItem[]
@@ -97,7 +112,7 @@ export interface TodooContextPayload {
 declare module 'orca' {
   interface PluginRequests {
     'context.get': {
-      input?: { memoryQuery?: string; forceRefresh?: boolean }
+      input?: { memoryQuery?: string; includeTranscript?: boolean; forceRefresh?: boolean }
       output: TodooContextPayload
     }
   }

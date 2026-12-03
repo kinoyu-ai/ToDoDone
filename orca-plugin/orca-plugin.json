@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "todoo-context",
-  "name": "todoo 自動選択・Mem0",
-  "version": "0.1.0",
-  "description": "プロンプト本文に含めず、todoo の自動選択履歴・選定理由・Mem0 記憶を Orca のサイドバーとステータスバーに表示します。",
+  "name": "AUTO · todoo",
+  "version": "0.2.0",
+  "description": "PC の Orca アプリ上で、自動送信メッセージの横に AUTO バッジ（ホバーで選定理由・Mem0 根拠を表示）とステータスバー AUTO 表示を提供します。",
   "engines": {
     "orca": ">=1.4.250"
   },
@@ -14,26 +14,26 @@
     "panels": [
       {
         "id": "todoo-context",
-        "title": "todoo 自動選択・Mem0",
-        "icon": "bot",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "title": "AUTO · todoo",
+        "icon": "zap",
+        "entry": "src/panel.html",
+        "ui": "html"
       }
     ],
     "statusBarItems": [
       {
         "id": "todoo-status",
-        "text": "todoo · Mem0",
-        "icon": "bot",
+        "text": "AUTO",
+        "icon": "zap",
         "tone": "neutral",
-        "tooltip": "todoo の自動選択履歴と Mem0 記憶を最新化",
+        "tooltip": "todoo の自動選択 (AUTO) と Mem0 根拠を表示",
         "command": "todoo.refresh"
       }
     ],
     "commands": [
       {
         "id": "todoo.refresh",
-        "title": "todoo 自動選択・Mem0 を最新化"
+        "title": "AUTO · todoo を最新化"
       }
     ],
     "events": [

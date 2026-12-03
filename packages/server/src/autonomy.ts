@@ -1234,6 +1234,32 @@ export class AutonomyEngine {
             questionText: `${plan.headline}: ${plan.summary}`,
             answerText: `${chosenOpt.label} (${chosenOpt.value})`,
           });
+
+          // Reflect compact AUTO status directly on Orca Desktop's workspace sidebar comment
+          const liveOverview = this.host.getOrcaOverview();
+          let targetWorktreeId: string | null = null;
+          for (const p of liveOverview.projects) {
+            for (const w of p.worktrees) {
+              if (w.agents.some((a) => a.orcaSessionId === sessionId)) {
+                targetWorktreeId = w.worktreeId;
+                break;
+              }
+            }
+            if (targetWorktreeId) break;
+          }
+          if (targetWorktreeId) {
+            const labelShort = chosenOpt.label.slice(0, 60);
+            void this.host
+              .callRunnerRpc(
+                'orca_set_worktree_comment',
+                {
+                  worktreeId: targetWorktreeId,
+                  comment: `AUTO: ${labelShort} (${selection.confidence}%)`,
+                },
+                10_000,
+              )
+              .catch(() => {});
+          }
         } else {
           status = 'failed';
           sendError = sendRes.detail || 'Orca への自動回答送信に失敗しました。';
