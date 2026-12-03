@@ -559,7 +559,7 @@ private struct AutoBadgePopoverButton: View {
 
     var body: some View {
         Button {
-            Haptics.tap()
+            Haptics.light()
             showPopover.toggle()
         } label: {
             Text("AUTO")
