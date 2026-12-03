@@ -120,9 +120,32 @@ export function OrcaSessionPanel({
   const [launching, setLaunching] = useState(false);
   const [runningAutoTest, setRunningAutoTest] = useState(false);
   const [localAutoTest, setLocalAutoTest] = useState<AutoTestResult | null>(null);
+  const [hoveredAutoKey, setHoveredAutoKey] = useState<string | null>(null);
+  const [pinnedAutoKey, setPinnedAutoKey] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const prevEntryCountRef = useRef(0);
+
+  useEffect(() => {
+    if (!pinnedAutoKey) return;
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-auto-popover-root="true"]')) return;
+      setPinnedAutoKey(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinnedAutoKey(null);
+        setHoveredAutoKey(null);
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pinnedAutoKey]);
 
   const fetchTranscript = useCallback(
     async (silent = false) => {
@@ -146,6 +169,8 @@ export function OrcaSessionPanel({
     setLoadError(null);
     setSendNotice(null);
     setShowNewChat(false);
+    setHoveredAutoKey(null);
+    setPinnedAutoKey(null);
     prevEntryCountRef.current = 0;
     if (activeSessionId && runnerConnected) {
       void fetchTranscript(false);
@@ -605,7 +630,7 @@ export function OrcaSessionPanel({
             表示できる会話メッセージがありません
           </div>
         ) : (
-          blocks.map((block) => {
+          blocks.map((block, blockIdx) => {
             if (block.kind === 'tools') {
               const open = Boolean(expandedTools[block.key]);
               const running = block.tools.some((t) => t.state === 'running');
@@ -666,60 +691,122 @@ export function OrcaSessionPanel({
                     block.text.includes(d.selectedValue.trim()),
                 ) ?? null
               : null;
+            const autoOpen = Boolean(
+              matchedDecision && (hoveredAutoKey === block.key || pinnedAutoKey === block.key),
+            );
             return (
-              <article
+              <div
                 key={block.key}
-                className={`rounded-2xl border px-4 py-3 ${
-                  isUser
-                    ? 'ml-6 border-[var(--border-strong)] bg-[var(--bg-subtle)]'
-                    : 'mr-2 border-[var(--border)] bg-[var(--bg-surface)]'
-                }`}
+                className={isUser ? 'flex items-start justify-end gap-2 pl-2' : 'mr-2'}
               >
-                <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-[var(--ink-3)]">
-                  {isUser ? (
-                    <>
-                      <User className="h-3.5 w-3.5" strokeWidth={2} />
-                      <span>あなた</span>
-                      {matchedDecision && (
-                        <span
-                          className="rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-2)]"
-                          title={matchedDecision.reason}
-                        >
-                          自動選択 · Mem0 {matchedDecision.confidence}%
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <Bot className="h-3.5 w-3.5" strokeWidth={2} />
-                      <span>{transcript?.agent ?? session?.agent ?? 'Agent'}</span>
-                    </>
-                  )}
-                </div>
-                <div className="text-[var(--ink)]">
-                  <MarkdownView text={block.text} />
-                </div>
-                {matchedDecision && (
-                  <div className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11.5px] text-[var(--ink-2)]">
-                    <div className="font-semibold text-[var(--ink)]">
-                      選定理由{matchedDecision.selectedLabel ? `（${matchedDecision.selectedLabel}）` : ''}
-                    </div>
-                    <p className="mt-0.5 leading-relaxed">{matchedDecision.reason}</p>
-                    {matchedDecision.memoryBasis.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1">
-                        {matchedDecision.memoryBasis.map((m, i) => (
-                          <span
-                            key={i}
-                            className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--ink-3)]"
-                          >
-                            Mem0: {m}
-                          </span>
-                        ))}
+                {isUser && matchedDecision && (
+                  <div
+                    data-auto-popover-root="true"
+                    className="relative shrink-0 self-start pt-2.5"
+                    onMouseEnter={() => setHoveredAutoKey(block.key)}
+                    onMouseLeave={() =>
+                      setHoveredAutoKey((prev) => (prev === block.key ? null : prev))
+                    }
+                  >
+                    <button
+                      type="button"
+                      aria-label="自動選択の詳細を表示"
+                      aria-expanded={autoOpen}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPinnedAutoKey((prev) => (prev === block.key ? null : block.key));
+                      }}
+                      className={`font-mono-data inline-flex h-6 items-center rounded-md border px-1.5 text-[10px] font-bold tracking-[0.08em] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink)] ${
+                        autoOpen
+                          ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--bg-surface)]'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-2)] hover:border-[var(--ink)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      AUTO
+                    </button>
+
+                    {autoOpen && (
+                      <div
+                        role="tooltip"
+                        className={`absolute left-0 z-30 w-72 max-w-[min(20rem,calc(100vw-3rem))] ${
+                          blockIdx >= blocks.length - 2 && blocks.length > 1
+                            ? 'bottom-full pb-1.5'
+                            : 'top-full pt-1.5'
+                        }`}
+                      >
+                        <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 text-[12px] text-[var(--ink)] shadow-lg">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono-data rounded bg-[var(--ink)] px-1.5 py-0.5 text-[10px] font-bold tracking-[0.06em] text-[var(--bg-surface)]">
+                                AUTO
+                              </span>
+                              <span className="font-mono-data text-[11px] font-semibold text-[var(--ink-2)]">
+                                信頼度 {matchedDecision.confidence}%
+                              </span>
+                            </div>
+                            <span className="text-[10.5px] text-[var(--ink-3)]">
+                              {formatRelativeTime(matchedDecision.createdAt)}
+                            </span>
+                          </div>
+
+                          {matchedDecision.selectedLabel && (
+                            <div className="mt-2 font-semibold text-[var(--ink)]">
+                              選択: {matchedDecision.selectedLabel}
+                            </div>
+                          )}
+
+                          <p className="mt-1 leading-relaxed text-[var(--ink-2)]">
+                            {matchedDecision.reason}
+                          </p>
+
+                          {matchedDecision.memoryBasis.length > 0 && (
+                            <div className="mt-2 border-t border-[var(--border)] pt-2">
+                              <div className="text-[10.5px] font-semibold text-[var(--ink-3)]">
+                                根拠になった Mem0 記憶
+                              </div>
+                              <ul className="mt-1 space-y-1">
+                                {matchedDecision.memoryBasis.map((m, i) => (
+                                  <li
+                                    key={i}
+                                    className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] leading-snug text-[var(--ink-2)]"
+                                  >
+                                    {m}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
                 )}
-              </article>
+
+                <article
+                  className={`rounded-2xl border px-4 py-3 ${
+                    isUser
+                      ? 'min-w-0 flex-1 border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+                      : 'border-[var(--border)] bg-[var(--bg-surface)]'
+                  }`}
+                >
+                  <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--ink-3)]">
+                    {isUser ? (
+                      <>
+                        <User className="h-3.5 w-3.5" strokeWidth={2} />
+                        <span>あなた</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bot className="h-3.5 w-3.5" strokeWidth={2} />
+                        <span>{transcript?.agent ?? session?.agent ?? 'Agent'}</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="text-[var(--ink)]">
+                    <MarkdownView text={block.text} />
+                  </div>
+                </article>
+              </div>
             );
           })
         )}

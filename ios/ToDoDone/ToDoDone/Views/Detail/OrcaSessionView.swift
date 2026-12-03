@@ -306,26 +306,18 @@ struct OrcaSessionView: View {
     private func messageBubble(role: String, text: String) -> some View {
         let isUser = role == "user"
         let decision = isUser ? matchedAutoDecision(forUserText: text) : nil
-        return HStack {
-            if isUser { Spacer(minLength: 36) }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(isUser ? "あなた" : (transcript?.agent ?? "エージェント"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(isUser ? AppTheme.primaryButtonForeground.opacity(0.75) : .secondary)
-
-                    if let decision {
-                        Text("自動選択 · Mem0 \(decision.confidence)%")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                AppTheme.primaryButtonForeground.opacity(0.16),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(AppTheme.primaryButtonForeground)
-                    }
+        return HStack(alignment: .top, spacing: 6) {
+            if isUser {
+                Spacer(minLength: decision != nil ? 12 : 36)
+                if let decision {
+                    AutoBadgePopoverButton(decision: decision)
+                        .padding(.top, 8)
                 }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(isUser ? "あなた" : (transcript?.agent ?? "エージェント"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(isUser ? AppTheme.primaryButtonForeground.opacity(0.75) : .secondary)
 
                 if isUser {
                     Text(text)
@@ -334,29 +326,6 @@ struct OrcaSessionView: View {
                         .textSelection(.enabled)
                 } else {
                     MarkdownTextView(source: text)
-                }
-
-                if let decision {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("選定理由\(decision.selectedLabel.map { "（\($0)）" } ?? "")")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AppTheme.primaryButtonForeground.opacity(0.9))
-                        Text(decision.reason)
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.primaryButtonForeground.opacity(0.85))
-                        if !decision.memoryBasis.isEmpty {
-                            ForEach(Array(decision.memoryBasis.prefix(3).enumerated()), id: \.offset) { _, mem in
-                                Text("Mem0: \(mem)")
-                                    .font(.caption2)
-                                    .foregroundStyle(AppTheme.primaryButtonForeground.opacity(0.78))
-                            }
-                        }
-                    }
-                    .padding(8)
-                    .background(
-                        AppTheme.primaryButtonForeground.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
                 }
             }
             .padding(.horizontal, 14)
@@ -580,6 +549,92 @@ struct OrcaSessionView: View {
         } catch {
             Haptics.error()
             store.showToast(error.localizedDescription, kind: .error)
+        }
+    }
+}
+
+private struct AutoBadgePopoverButton: View {
+    let decision: AutoDecisionRecord
+    @State private var showPopover = false
+
+    var body: some View {
+        Button {
+            Haptics.tap()
+            showPopover.toggle()
+        } label: {
+            Text("AUTO")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(0.6)
+                .foregroundStyle(showPopover ? AppTheme.primaryButtonForeground : .secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(
+                    showPopover ? AppTheme.primaryButtonBackground : AppTheme.surfaceBackground,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            showPopover ? AppTheme.primaryButtonBackground : Color.secondary.opacity(0.35),
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("自動選択の詳細を表示")
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text("AUTO")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppTheme.primaryButtonBackground, in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(AppTheme.primaryButtonForeground)
+
+                        Text("信頼度 \(decision.confidence)%")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        Spacer()
+                    }
+
+                    if let label = decision.selectedLabel, !label.isEmpty {
+                        Text("選択: \(label)")
+                            .font(.subheadline.weight(.semibold))
+                    }
+
+                    if !decision.reason.isEmpty {
+                        Text(decision.reason)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if !decision.memoryBasis.isEmpty {
+                        Divider()
+                        Text("根拠になった Mem0 記憶")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(decision.memoryBasis.prefix(4).enumerated()), id: \.offset) { _, mem in
+                                Text(mem)
+                                    .font(.caption2)
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(AppTheme.subtleFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .frame(width: 280)
+            .frame(maxHeight: 340)
+            .presentationCompactAdaptation(.popover)
         }
     }
 }

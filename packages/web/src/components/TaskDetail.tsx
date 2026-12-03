@@ -27,6 +27,7 @@ import {
   ACTIVE_TASK_STATUSES,
   type InstalledAgentInfo,
   type TaskDetail as TaskDetailType,
+  type AutoDecisionRecord,
   type TaskIteration,
 } from '@tododone/shared';
 import { PIPELINE_STEPS, STATUS_META, formatRelativeTime, formatTimeShort } from '../statusMeta';
@@ -37,6 +38,7 @@ interface TaskDetailProps {
   agents: InstalledAgentInfo[];
   runnerConnected: boolean;
   autoDetectEnabled: boolean;
+  autoDecisions?: AutoDecisionRecord[];
   nowMs: number;
   onClose: () => void;
   onStart: (taskId: string, opts?: { specOnly?: boolean; agent?: string; maxIterations?: number }) => Promise<void>;
@@ -75,6 +77,7 @@ export function TaskDetail({
   agents,
   runnerConnected,
   autoDetectEnabled,
+  autoDecisions = [],
   nowMs,
   onClose,
   onStart,
@@ -789,6 +792,7 @@ export function TaskDetail({
               agents={agents}
               defaultAgent={task.agent}
               runnerConnected={runnerConnected}
+              autoDecisions={autoDecisions}
               embedded
               onToast={onToast}
             />

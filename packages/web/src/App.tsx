@@ -1827,6 +1827,7 @@ export function App() {
                 agents={runner.installedAgents}
                 runnerConnected={runner.connected}
                 autoDetectEnabled={settings.autoDetectEnabled}
+                autoDecisions={autonomy.autoDecisions}
                 nowMs={nowMs}
                 onClose={() => setSheetTarget(null)}
                 onStart={(id, opts) =>

@@ -67,6 +67,7 @@
     testingSession: {},
     runningCmdKey: null,
     cmdResults: {},
+    openAutoPopoverKey: null,
     checkedSteps: {},
     replyDrafts: {},
     sendingKey: null,
@@ -2348,37 +2349,65 @@
               }
             }
           }
-          html.push('<div class="chat-item' + (isUser ? ' is-user' : '') + '">');
-          html.push(
-            '<div class="chat-role">' +
-              (isUser ? 'あなた' : 'Orca') +
-              (matchedDec
-                ? ' <span class="chat-auto-badge">自動選択 · Mem0 ' +
-                  escapeHtml(String(matchedDec.confidence || 0)) +
-                  '%</span>'
-                : '') +
-              '</div>'
-          );
-          html.push(renderMarkdown(ent.text));
-          if (matchedDec) {
-            html.push('<div class="chat-auto-meta">');
+          if (isUser && matchedDec) {
+            var popKey = sid + ':' + i;
+            var popOpen = state.openAutoPopoverKey === popKey;
+            var popUp = i >= tr.entries.length - 2 && tr.entries.length > 1;
+            html.push('<div class="chat-row is-user">');
             html.push(
-              '<div class="chat-auto-reason"><strong>選定理由' +
-                (matchedDec.selectedLabel ? '（' + escapeHtml(matchedDec.selectedLabel) + '）' : '') +
-                ':</strong> ' +
+              '<div class="auto-pill-wrap' + (popOpen ? ' is-open' : '') + '">'
+            );
+            html.push(
+              '<button type="button" class="auto-pill-btn' +
+                (popOpen ? ' is-active' : '') +
+                '" data-action="toggle-auto-popover" data-auto-key="' +
+                escapeHtml(popKey) +
+                '">AUTO</button>'
+            );
+            html.push('<div class="auto-popover' + (popUp ? ' is-up' : '') + '">');
+            html.push('<div class="auto-popover-head">');
+            html.push('<span class="auto-popover-tag">AUTO</span>');
+            html.push(
+              '<span class="auto-popover-conf">信頼度 ' +
+                escapeHtml(String(matchedDec.confidence || 0)) +
+                '%</span>'
+            );
+            html.push('</div>');
+            if (matchedDec.selectedLabel) {
+              html.push(
+                '<div class="auto-popover-choice">選択: ' +
+                  escapeHtml(matchedDec.selectedLabel) +
+                  '</div>'
+              );
+            }
+            html.push(
+              '<div class="auto-popover-reason">' +
                 escapeHtml(matchedDec.reason || '') +
                 '</div>'
             );
             if (matchedDec.memoryBasis && matchedDec.memoryBasis.length > 0) {
-              html.push('<div class="chat-auto-mems">');
+              html.push('<div class="auto-popover-mems-title">根拠になった Mem0 記憶</div>');
               for (var mi = 0; mi < matchedDec.memoryBasis.length; mi++) {
-                html.push('<span class="chat-auto-mem">Mem0: ' + escapeHtml(matchedDec.memoryBasis[mi]) + '</span>');
+                html.push(
+                  '<div class="auto-popover-mem">' +
+                    escapeHtml(matchedDec.memoryBasis[mi]) +
+                    '</div>'
+                );
               }
-              html.push('</div>');
             }
             html.push('</div>');
+            html.push('</div>');
+            html.push('<div class="chat-item is-user chat-item-flex">');
+            html.push('<div class="chat-role">あなた</div>');
+            html.push(renderMarkdown(ent.text));
+            html.push('</div>');
+            html.push('</div>');
+          } else {
+            html.push('<div class="chat-item' + (isUser ? ' is-user' : '') + '">');
+            html.push('<div class="chat-role">' + (isUser ? 'あなた' : 'Orca') + '</div>');
+            html.push(renderMarkdown(ent.text));
+            html.push('</div>');
           }
-          html.push('</div>');
         }
       } else if (!loadingTr) {
         html.push('<div class="empty-box">表示できる会話メッセージがありません。</div>');
@@ -3868,9 +3897,15 @@
         state.taskDetail = null;
         renderModal(true);
         loadTaskDetail(otId);
+      } else if (action === 'toggle-auto-popover') {
+        var popK = btn.getAttribute('data-auto-key');
+        if (!popK) return;
+        state.openAutoPopoverKey = state.openAutoPopoverKey === popK ? null : popK;
+        renderModal(true);
       } else if (action === 'close-modal') {
         state.modal = null;
         state.taskDetail = null;
+        state.openAutoPopoverKey = null;
         renderModal(true);
       } else if (action === 'modal-send-reply') {
         var mSid = btn.getAttribute('data-session-id');
@@ -3883,7 +3918,7 @@
           {
             message: mMsg,
             target: (mTr && mTr.replyTarget) || 'orca_session_id:' + mSid,
-            subject: 'todooからのメッセージ',
+            subject: '回答',
             type: 'dispatch'
           },
           function (err) {
