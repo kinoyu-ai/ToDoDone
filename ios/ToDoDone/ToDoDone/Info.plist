@@ -26,8 +26,6 @@
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>自宅 LAN および Tailscale 上の todoo サーバー（intel-server-LZ）へ接続してメモ・Orca・自動テスト・Mem0 を同期します。</string>

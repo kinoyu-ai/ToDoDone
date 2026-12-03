@@ -2,6 +2,21 @@ import XCTest
 @testable import ToDoDone
 
 final class ToDoDoneTests: XCTestCase {
+    func testATSAllowsTailscaleHTTPConnections() throws {
+        // Apple's ATS specification ignores NSAllowsArbitraryLoads whenever
+        // NSAllowsLocalNetworking (or *ForMedia / *InWebContent) is present,
+        // and NSAllowsLocalNetworking does NOT cover Tailscale's CGNAT range
+        // (100.64.0.0/10, e.g. 100.111.213.86).
+        let ats = try XCTUnwrap(
+            Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") as? [String: Any],
+            "Info.plist must declare NSAppTransportSecurity"
+        )
+        XCTAssertEqual(ats["NSAllowsArbitraryLoads"] as? Bool, true)
+        XCTAssertNil(ats["NSAllowsLocalNetworking"], "NSAllowsLocalNetworking causes iOS to ignore NSAllowsArbitraryLoads and blocks Tailscale 100.64.0.0/10 HTTP")
+        XCTAssertNil(ats["NSAllowsArbitraryLoadsInWebContent"])
+        XCTAssertNil(ats["NSAllowsArbitraryLoadsForMedia"])
+    }
+
     func testServerConfigurationWebSocketDerivation() {
         let lan = ServerConfiguration(preset: .lan, customURLString: "", autoFallback: true)
         XCTAssertEqual(lan.activeURLString, "http://192.168.1.109:3770")
