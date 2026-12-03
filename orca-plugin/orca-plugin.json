@@ -1,0 +1,69 @@
+{
+  "manifestVersion": 2,
+  "id": "todoo-context",
+  "name": "todoo 自動選択・Mem0",
+  "version": "0.1.0",
+  "description": "プロンプト本文に含めず、todoo の自動選択履歴・選定理由・Mem0 記憶を Orca のサイドバーとステータスバーに表示します。",
+  "engines": {
+    "orca": ">=1.4.250"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "todoo-context",
+        "title": "todoo 自動選択・Mem0",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "todoo-status",
+        "text": "todoo · Mem0",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "todoo の自動選択履歴と Mem0 記憶を最新化",
+        "command": "todoo.refresh"
+      }
+    ],
+    "commands": [
+      {
+        "id": "todoo.refresh",
+        "title": "todoo 自動選択・Mem0 を最新化"
+      }
+    ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ],
+    "settings": [
+      {
+        "key": "serverUrl",
+        "title": "todoo サーバー URL",
+        "description": "自動選択履歴や Mem0 記憶を取得する todoo サーバーの URL",
+        "type": "string",
+        "default": "http://192.168.1.109:3770",
+        "placeholder": "http://192.168.1.109:3770"
+      },
+      {
+        "key": "pollIntervalSec",
+        "title": "自動更新間隔（秒）",
+        "description": "ステータスバーとパネルを自動更新する間隔",
+        "type": "integer",
+        "default": 15,
+        "minimum": 5,
+        "maximum": 300
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "settings:own" },
+    { "kind": "storage:own" }
+  ]
+}

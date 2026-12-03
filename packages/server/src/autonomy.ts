@@ -3,6 +3,7 @@ import {
   evaluateProposalsEffectiveness,
   formatMem0ContextBlock,
   INITIAL_DISTILLATION_STATUS,
+  sanitizePromptForOrca,
   type AppSettings,
   type AutoDecisionRecord,
   type AutoOptionSelectionResult,
@@ -1012,19 +1013,17 @@ export class AutonomyEngine {
     const mainWt =
       matchedProj?.worktrees.find((w) => w.isMainWorktree) ?? matchedProj?.worktrees[0] ?? null;
 
-    const memoLines = [
-      `【自動改善案】${existing.title}`,
-      `選択した方針: ${chosen.label}`,
-      '',
-      chosen.specInstruction,
-    ];
-    if (existing.selectionReason) {
-      memoLines.push('', `選定理由 (Mem0): ${existing.selectionReason}`);
-    }
+    // Keep the task memo & prompt sent to Orca pure specification text only.
+    // Selection method ("自動選択"), Mem0 memory basis, and rationale stay on the
+    // ImprovementProposal record and are surfaced separately in Orca's UI / plugin.
+    const cleanMemo =
+      sanitizePromptForOrca(chosen.specInstruction) ||
+      sanitizePromptForOrca(existing.problem) ||
+      existing.title;
 
     const input: CreateTaskInput = {
-      title: `[改善案] ${existing.title}`,
-      memo: memoLines.join('\n'),
+      title: existing.title,
+      memo: cleanMemo,
       autoStart: true,
       autoWatch: true,
       projectMode: matchedProj ? 'existing' : 'new',
@@ -1201,11 +1200,10 @@ export class AutonomyEngine {
         // Judged complete: do NOT wake Orca or send any reply; quietly clear `?`
         this.host.dismissOrcaSessionQuestion(sessionId);
       } else if (shouldSend && chosenOpt && params.replyTarget) {
-        const replyBody = [
-          chosenOpt.value,
-          '',
-          `（todoo が Mem0 の記憶に基づいて選択肢「${chosenOpt.label}」を自動選択しました: ${selection.reason}）`,
-        ].join('\n');
+        // Send ONLY the clean chosen option text to Orca without "自動選択" / "Mem0" meta noise.
+        // Auto-selection rationale & Mem0 memory basis are stored on AutoDecisionRecord and
+        // displayed separately on the Orca side (plugin panel, status bar, and session UI).
+        const replyBody = sanitizePromptForOrca(chosenOpt.value) || chosenOpt.value.trim();
 
         const sendRes = await this.host
           .callRunnerRpc<OrcaSendMessageResult>(
@@ -1213,7 +1211,7 @@ export class AutonomyEngine {
             {
               target: params.replyTarget,
               body: replyBody,
-              subject: `todoo 自動選択による回答 (${projectName})`,
+              subject: `回答 (${projectName})`,
               type: 'dispatch',
             },
             30_000,

@@ -19,6 +19,7 @@ import {
 import {
   extractCommandsFromMessage,
   mergeExtractedCommands,
+  type AutoDecisionRecord,
   type AutoTestResult,
   type InstalledAgentInfo,
   type OrcaAgentSummary,
@@ -40,6 +41,7 @@ interface OrcaSessionPanelProps {
   agents: InstalledAgentInfo[];
   defaultAgent: string;
   runnerConnected: boolean;
+  autoDecisions?: AutoDecisionRecord[];
   embedded?: boolean;
   onClose?: () => void;
   onSelectSession?: (sessionId: string) => void;
@@ -97,6 +99,7 @@ export function OrcaSessionPanel({
   agents,
   defaultAgent,
   runnerConnected,
+  autoDecisions = [],
   embedded = false,
   onClose,
   onSelectSession,
@@ -180,7 +183,7 @@ export function OrcaSessionPanel({
       const target = transcript?.replyTarget ?? session?.replyTarget ?? `orca_session_id:${activeSessionId}`;
       const res = await api.replyOrcaSession(activeSessionId, message, {
         target,
-        subject: 'todooからの回答・メッセージ',
+        subject: '回答',
         type: 'dispatch',
       });
       setReplyText('');
@@ -654,6 +657,15 @@ export function OrcaSessionPanel({
             }
 
             const isUser = block.role === 'user';
+            const matchedDecision = isUser
+              ? autoDecisions.find(
+                  (d) =>
+                    d.sessionId === activeSessionId &&
+                    d.sentToOrca &&
+                    d.selectedValue &&
+                    block.text.includes(d.selectedValue.trim()),
+                ) ?? null
+              : null;
             return (
               <article
                 key={block.key}
@@ -663,11 +675,19 @@ export function OrcaSessionPanel({
                     : 'mr-2 border-[var(--border)] bg-[var(--bg-surface)]'
                 }`}
               >
-                <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--ink-3)]">
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-[var(--ink-3)]">
                   {isUser ? (
                     <>
                       <User className="h-3.5 w-3.5" strokeWidth={2} />
                       <span>あなた</span>
+                      {matchedDecision && (
+                        <span
+                          className="rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-2)]"
+                          title={matchedDecision.reason}
+                        >
+                          自動選択 · Mem0 {matchedDecision.confidence}%
+                        </span>
+                      )}
                     </>
                   ) : (
                     <>
@@ -679,6 +699,26 @@ export function OrcaSessionPanel({
                 <div className="text-[var(--ink)]">
                   <MarkdownView text={block.text} />
                 </div>
+                {matchedDecision && (
+                  <div className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11.5px] text-[var(--ink-2)]">
+                    <div className="font-semibold text-[var(--ink)]">
+                      選定理由{matchedDecision.selectedLabel ? `（${matchedDecision.selectedLabel}）` : ''}
+                    </div>
+                    <p className="mt-0.5 leading-relaxed">{matchedDecision.reason}</p>
+                    {matchedDecision.memoryBasis.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {matchedDecision.memoryBasis.map((m, i) => (
+                          <span
+                            key={i}
+                            className="rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--ink-3)]"
+                          >
+                            Mem0: {m}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </article>
             );
           })

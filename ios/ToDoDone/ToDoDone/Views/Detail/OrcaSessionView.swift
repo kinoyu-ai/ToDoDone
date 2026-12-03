@@ -294,14 +294,38 @@ struct OrcaSessionView: View {
         .background(AppTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    private func matchedAutoDecision(forUserText text: String) -> AutoDecisionRecord? {
+        guard let sid = activeSessionId else { return nil }
+        return store.autonomy.autoDecisions.first { dec in
+            guard dec.sessionId == sid, dec.sentToOrca, let val = dec.selectedValue else { return false }
+            let needle = val.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !needle.isEmpty && text.contains(needle)
+        }
+    }
+
     private func messageBubble(role: String, text: String) -> some View {
         let isUser = role == "user"
+        let decision = isUser ? matchedAutoDecision(forUserText: text) : nil
         return HStack {
             if isUser { Spacer(minLength: 36) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(isUser ? "あなた" : (transcript?.agent ?? "エージェント"))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(isUser ? AppTheme.primaryButtonForeground.opacity(0.75) : .secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(isUser ? "あなた" : (transcript?.agent ?? "エージェント"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isUser ? AppTheme.primaryButtonForeground.opacity(0.75) : .secondary)
+
+                    if let decision {
+                        Text("自動選択 · Mem0 \(decision.confidence)%")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                AppTheme.primaryButtonForeground.opacity(0.16),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(AppTheme.primaryButtonForeground)
+                    }
+                }
 
                 if isUser {
                     Text(text)
@@ -310,6 +334,29 @@ struct OrcaSessionView: View {
                         .textSelection(.enabled)
                 } else {
                     MarkdownTextView(source: text)
+                }
+
+                if let decision {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("選定理由\(decision.selectedLabel.map { "（\($0)）" } ?? "")")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.primaryButtonForeground.opacity(0.9))
+                        Text(decision.reason)
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.primaryButtonForeground.opacity(0.85))
+                        if !decision.memoryBasis.isEmpty {
+                            ForEach(Array(decision.memoryBasis.prefix(3).enumerated()), id: \.offset) { _, mem in
+                                Text("Mem0: \(mem)")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.primaryButtonForeground.opacity(0.78))
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(
+                        AppTheme.primaryButtonForeground.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
                 }
             }
             .padding(.horizontal, 14)

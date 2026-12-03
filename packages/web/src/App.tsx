@@ -1861,6 +1861,7 @@ export function App() {
                 agents={runner.installedAgents}
                 defaultAgent={settings.defaultAgent}
                 runnerConnected={runner.connected}
+                autoDecisions={autonomy.autoDecisions}
                 onClose={() => setSheetTarget(null)}
                 onSelectSession={(sid) =>
                   setSheetTarget({

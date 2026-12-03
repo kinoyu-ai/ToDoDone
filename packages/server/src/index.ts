@@ -725,6 +725,149 @@ export function createAppServer(options: ServerOptions = {}) {
         return;
       }
 
+      // Unified context endpoint consumed by the Orca Desktop plugin (sidebar panel & status bar)
+      // to display auto-selection history, Mem0 selection reasons, and related memories outside prompts.
+      if (pathname === '/api/orca/context' && method === 'GET') {
+        const settings = db.getSettings();
+        const overview = hub.getOrcaOverview();
+        const autonomy = hub.getAutonomyOverview();
+        const rawWorkspaceId = (url.searchParams.get('workspaceId') || '').trim();
+        const rawProject = (url.searchParams.get('project') || '').trim();
+        const rawSessionId = (url.searchParams.get('sessionId') || '')
+          .trim()
+          .replace(/^orca_session_id:/, '');
+        const rawSessionIds = (url.searchParams.get('sessionIds') || '')
+          .split(',')
+          .map((s) => s.trim().replace(/^orca_session_id:/, ''))
+          .filter(Boolean);
+        const sessionIdSet = new Set<string>([
+          ...(rawSessionId ? [rawSessionId] : []),
+          ...rawSessionIds,
+        ]);
+
+        let matchedProjectName: string | null = rawProject || null;
+        let matchedWorkspaceId: string | null = rawWorkspaceId || null;
+        const matchedAgents: Array<{
+          sessionId: string;
+          projectName: string;
+          workspace: string;
+          agent: string;
+          state: string;
+          title: string;
+          autoTest: import('@tododone/shared').AutoTestResult | null;
+        }> = [];
+
+        for (const proj of overview.projects) {
+          if (proj.name === '~') continue;
+          const projMatchesName =
+            rawProject.length > 0 && proj.name.toLowerCase() === rawProject.toLowerCase();
+          for (const wt of proj.worktrees) {
+            const wtMatches =
+              (rawWorkspaceId.length > 0 &&
+                (wt.worktreeId === rawWorkspaceId ||
+                  wt.path.replace(/\\/g, '/').toLowerCase() ===
+                    rawWorkspaceId.replace(/\\/g, '/').toLowerCase())) ||
+              (rawProject.length > 0 &&
+                (wt.displayName.toLowerCase() === rawProject.toLowerCase() ||
+                  (wt.branch && wt.branch.toLowerCase() === rawProject.toLowerCase())));
+            const hasSessionMatch = wt.agents.some((a) => sessionIdSet.has(a.orcaSessionId));
+            if (wtMatches || hasSessionMatch || projMatchesName) {
+              if (!matchedProjectName || wtMatches || hasSessionMatch) {
+                matchedProjectName = proj.name;
+              }
+              if (!matchedWorkspaceId && (wtMatches || hasSessionMatch)) {
+                matchedWorkspaceId = wt.worktreeId;
+              }
+              for (const ag of wt.agents) {
+                if (
+                  sessionIdSet.size === 0 ||
+                  sessionIdSet.has(ag.orcaSessionId) ||
+                  wtMatches ||
+                  projMatchesName
+                ) {
+                  sessionIdSet.add(ag.orcaSessionId);
+                  matchedAgents.push({
+                    sessionId: ag.orcaSessionId,
+                    projectName: proj.name,
+                    workspace: wt.displayName,
+                    agent: ag.agent,
+                    state: ag.state,
+                    title: ag.title,
+                    autoTest: ag.autoTest ?? null,
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        const matchedProjLower = matchedProjectName?.toLowerCase() ?? null;
+        const allDecisions = autonomy.autoDecisions ?? [];
+        const sessionAutoDecisions = allDecisions
+          .filter(
+            (d) =>
+              sessionIdSet.has(d.sessionId) ||
+              (matchedProjLower !== null && d.projectName.toLowerCase() === matchedProjLower),
+          )
+          .slice(0, 20);
+
+        const allProposals = autonomy.proposals ?? [];
+        const projectProposals = matchedProjLower
+          ? allProposals
+              .filter((p) => p.projectName.toLowerCase() === matchedProjLower)
+              .slice(0, 12)
+          : allProposals.slice(0, 12);
+
+        const memoryQuery = (url.searchParams.get('memoryQuery') || '').trim();
+        const memoryLimit = Math.max(
+          1,
+          Math.min(30, Number(url.searchParams.get('memoryLimit') || 12)),
+        );
+        const mem0Health = await getMem0Health(settings).catch(() => ({
+          ok: false,
+          enabled: settings.mem0Enabled,
+          mode: 'local' as const,
+          baseUrl: settings.mem0BaseUrl,
+          memoryCount: 0,
+          error: 'Mem0 unavailable',
+        }));
+
+        let memories: import('@tododone/shared').Mem0MemoryItem[] = [];
+        if (settings.mem0Enabled && mem0Health.ok) {
+          const searchQ = memoryQuery || matchedProjectName || '';
+          if (searchQ) {
+            memories = await searchMem0Memories(settings, searchQ, { limit: memoryLimit }).catch(
+              () => [],
+            );
+          }
+          if (memories.length === 0) {
+            memories = await listMem0Memories(settings, { limit: memoryLimit }).catch(() => []);
+          }
+        }
+
+        sendJson(res, 200, {
+          matchedProjectName,
+          matchedWorkspaceId,
+          matchedSessionIds: Array.from(sessionIdSet),
+          matchedAgents: matchedAgents.slice(0, 10),
+          sessionAutoDecisions,
+          recentAutoDecisions: allDecisions.slice(0, 25),
+          projectProposals,
+          recentProposals: allProposals.slice(0, 15),
+          memories,
+          mem0Health,
+          distillation: autonomy.distillation,
+          settings: {
+            mem0Enabled: settings.mem0Enabled,
+            autoSelectOptionsEnabled: settings.autoSelectOptionsEnabled,
+            stopWhenCompleted: settings.stopWhenCompleted,
+            autoTestEnabled: settings.autoDetectEnabled,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
       const orcaSessionMatch = pathname.match(
         /^\/api\/orca\/sessions\/([^/]+)(?:\/(reply|analyze|dismiss|autotest|auto-select|run-command))?$/,
       );
@@ -822,7 +965,7 @@ export function createAppServer(options: ServerOptions = {}) {
             {
               target,
               body: message,
-              subject: body.subject ?? 'ToDoDoneからの回答',
+              subject: body.subject ?? '回答',
               type: body.type ?? 'dispatch',
             },
             30_000,

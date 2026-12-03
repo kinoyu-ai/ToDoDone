@@ -7,6 +7,7 @@ import {
   buildOrcaInitialPrompt,
   normalizeSpecDocument,
   renderSpecMarkdown,
+  sanitizePromptForOrca,
   sanitizeSlug,
   type AppSettings,
   type RunTaskMode,
@@ -213,8 +214,8 @@ export async function executeTaskPipeline(params: {
         log('info', 'building', `Orcaセッション (${ownerProj?.name ?? decision.targetSessionId}) へ回答を自動送信しています...`);
         const sent = await sendMessageToOrcaSession({
           target: targetAddr,
-          body: decision.specInstruction || task.memo,
-          subject: `ToDoDone 自動回答: ${task.title}`,
+          body: sanitizePromptForOrca(decision.specInstruction || task.memo) || task.memo,
+          subject: `回答: ${task.title}`,
           type: 'dispatch',
         });
         if (!sent.ok) {
@@ -435,11 +436,12 @@ export async function executeTaskPipeline(params: {
 
         let fullPromptPath: string;
         if (routedToExistingProject) {
+          const cleanFeedback = sanitizePromptForOrca(feedbackBody) || feedbackBody.trim();
           instructionSent = [
-            `ユーザーメモから自動検知された仕様・改善要望（イテレーション ${nextIteration}）です。`,
+            '以下の仕様・改善要望を実装してください。',
             '',
-            '## 仕様・体験面の要望',
-            feedbackBody.trim(),
+            '## 要望内容',
+            cleanFeedback,
             '',
             '## 受け入れ条件',
             ...spec.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`),
@@ -487,7 +489,7 @@ export async function executeTaskPipeline(params: {
           worktreeId: task.orcaWorktreeId!,
           handle: task.orcaHandle,
           sessionId: task.orcaSessionId,
-          subject: `ToDoDone 仕様フィードバック (Iter ${nextIteration})`,
+          subject: `仕様フィードバック (${nextIteration})`,
           bodyFilePath: fullPromptPath,
           fallbackPrompt: instructionSent,
           onLog: (m) => log('warn', 'fixing', m),

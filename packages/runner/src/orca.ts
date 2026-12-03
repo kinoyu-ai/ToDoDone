@@ -6,6 +6,7 @@ import {
   extractHumanActionHeuristic,
   extractQuestionFromMessage,
   hashMessageText,
+  sanitizePromptForOrca,
   type InstalledAgentInfo,
   type OrcaAgentSummary,
   type OrcaInboxQuestion,
@@ -203,6 +204,7 @@ export async function launchOrcaAgent(params: {
   worktreeId: string;
   prompt: string;
 }): Promise<AgentLaunchInfo> {
+  const cleanPrompt = sanitizePromptForOrca(params.prompt) || params.prompt.trim();
   const res = await runOrcaJson<{
     launch?: {
       outcome?: { kind?: string; handle?: string; sessionId?: string };
@@ -220,7 +222,7 @@ export async function launchOrcaAgent(params: {
       '--worktree',
       `id:${params.worktreeId}`,
       '--prompt',
-      params.prompt,
+      cleanPrompt,
     ],
     45_000,
   );
@@ -275,6 +277,24 @@ export async function sendFeedbackToOrcaAgent(params: {
     params.handle || (params.sessionId ? `orca_session_id:${params.sessionId}` : null);
 
   if (target) {
+    // Prefer direct `orca agent send` for chat sessions so no agent-mail envelope/subject leaks into the prompt.
+    if (target.startsWith('orca_session_id:')) {
+      const cleanDirect = sanitizePromptForOrca(params.fallbackPrompt) || params.fallbackPrompt.trim();
+      if (cleanDirect.length > 0 && cleanDirect.length <= 16_000) {
+        const directRes = await runOrcaJson<{ requestId?: string; messageId?: string; id?: string }>(
+          ['agent', 'send', '--id', target, '--text', cleanDirect],
+          30_000,
+        );
+        if (directRes.ok) {
+          return {
+            surface: 'chat',
+            handle: target,
+            sessionId: extractSessionId(target) ?? params.sessionId,
+          };
+        }
+      }
+    }
+
     const sendRes = await runOrcaJson<{ messageId?: string; id?: string }>(
       [
         'orchestration',
@@ -1099,8 +1119,32 @@ export async function sendMessageToOrcaSession(params: {
   subject?: string;
   type?: 'dispatch' | 'question' | 'status';
 }): Promise<OrcaSendMessageResult> {
+  const cleanBody = sanitizePromptForOrca(params.body) || params.body.trim();
+
+  // For Orca chat sessions, prefer `orca agent send` so the agent receives ONLY the clean
+  // prompt text without inter-agent mail headers ("From:", "Subject:", "[Reply: ...]").
+  if (params.target.startsWith('orca_session_id:') && cleanBody.length > 0 && cleanBody.length <= 16_000) {
+    const directRes = await runOrcaJson<{
+      requestId?: string;
+      messageId?: string;
+      id?: string;
+      status?: string;
+      warnings?: string[];
+      detail?: string;
+    }>(['agent', 'send', '--id', params.target, '--text', cleanBody], 25_000);
+
+    if (directRes.ok) {
+      return {
+        ok: true,
+        messageId: directRes.result?.requestId ?? directRes.result?.messageId ?? directRes.result?.id ?? null,
+        warnings: Array.isArray(directRes.result?.warnings) ? directRes.result!.warnings! : [],
+        detail: directRes.result?.detail ?? directRes.result?.status,
+      };
+    }
+  }
+
   const tmpFile = path.join(os.tmpdir(), `tododone-reply-${crypto.randomUUID()}.md`);
-  fs.writeFileSync(tmpFile, params.body, 'utf8');
+  fs.writeFileSync(tmpFile, cleanBody, 'utf8');
   try {
     const args = [
       'orchestration',
@@ -1108,7 +1152,7 @@ export async function sendMessageToOrcaSession(params: {
       '--to',
       params.target,
       '--subject',
-      params.subject?.trim() || 'ToDoDoneからの回答・メッセージ',
+      params.subject?.trim() || '回答・メッセージ',
       '--body-file',
       tmpFile,
     ];

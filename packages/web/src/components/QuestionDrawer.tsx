@@ -202,7 +202,7 @@ export function QuestionDrawer({
     try {
       await api.replyOrcaSession(sessionId, trimmed, {
         target: transcript?.replyTarget ?? replyTarget ?? `orca_session_id:${sessionId}`,
-        subject: 'todooからの回答',
+        subject: '回答',
         type: 'dispatch',
       });
       setCustomText('');

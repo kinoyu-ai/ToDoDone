@@ -2327,13 +2327,57 @@
         '<div class="detail-label">会話履歴' + (loadingTr ? '（読込中...）' : '') + '</div>'
       );
       if (tr && tr.entries && tr.entries.length > 0) {
+        var sessionDecs = (state.autonomy && state.autonomy.autoDecisions) || [];
         for (i = 0; i < tr.entries.length; i++) {
           var ent = tr.entries[i];
           if (ent.kind !== 'message' || !ent.text) continue;
           var isUser = ent.role === 'user';
+          var matchedDec = null;
+          if (isUser) {
+            for (var di = 0; di < sessionDecs.length; di++) {
+              var dec = sessionDecs[di];
+              if (
+                dec &&
+                dec.sessionId === sid &&
+                dec.sentToOrca &&
+                dec.selectedValue &&
+                ent.text.indexOf(dec.selectedValue.replace(/^\s+|\s+$/g, '')) !== -1
+              ) {
+                matchedDec = dec;
+                break;
+              }
+            }
+          }
           html.push('<div class="chat-item' + (isUser ? ' is-user' : '') + '">');
-          html.push('<div class="chat-role">' + (isUser ? 'あなた' : 'Orca') + '</div>');
+          html.push(
+            '<div class="chat-role">' +
+              (isUser ? 'あなた' : 'Orca') +
+              (matchedDec
+                ? ' <span class="chat-auto-badge">自動選択 · Mem0 ' +
+                  escapeHtml(String(matchedDec.confidence || 0)) +
+                  '%</span>'
+                : '') +
+              '</div>'
+          );
           html.push(renderMarkdown(ent.text));
+          if (matchedDec) {
+            html.push('<div class="chat-auto-meta">');
+            html.push(
+              '<div class="chat-auto-reason"><strong>選定理由' +
+                (matchedDec.selectedLabel ? '（' + escapeHtml(matchedDec.selectedLabel) + '）' : '') +
+                ':</strong> ' +
+                escapeHtml(matchedDec.reason || '') +
+                '</div>'
+            );
+            if (matchedDec.memoryBasis && matchedDec.memoryBasis.length > 0) {
+              html.push('<div class="chat-auto-mems">');
+              for (var mi = 0; mi < matchedDec.memoryBasis.length; mi++) {
+                html.push('<span class="chat-auto-mem">Mem0: ' + escapeHtml(matchedDec.memoryBasis[mi]) + '</span>');
+              }
+              html.push('</div>');
+            }
+            html.push('</div>');
+          }
           html.push('</div>');
         }
       } else if (!loadingTr) {
@@ -3022,7 +3066,7 @@
       {
         message: text,
         target: target,
-        subject: 'todooからの回答',
+        subject: '回答',
         type: 'dispatch'
       },
       function (err) {

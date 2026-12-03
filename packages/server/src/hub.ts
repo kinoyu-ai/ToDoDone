@@ -9,6 +9,7 @@ import {
   hashMessageText,
   mergeExtractedCommands,
   normalizeAutoTestEvaluation,
+  sanitizePromptForOrca,
   type AppSettings,
   type AutoDecisionRecord,
   type AutonomyOverview,
@@ -100,6 +101,7 @@ export class RealtimeHub {
   private autoTestCache = new Map<string, CachedAutoTest>();
   private autoTestRetryAfter = new Map<string, number>();
   private autoBugReportState = new Map<string, { lastUserHash: string; count: number }>();
+  private sentAutoBugReportHashes = new Set<string>();
   private baselineSessionFingerprints = new Map<string, string>();
   private baselineCaptured = false;
   private globalLlmBackoffUntil = 0;
@@ -1094,7 +1096,8 @@ export class RealtimeHub {
           e.kind === 'message' &&
           e.role === 'user' &&
           Boolean(e.text?.trim()) &&
-          !e.text!.includes('todoo 自動テストからのバグ報告'),
+          !e.text!.includes('todoo 自動テストからのバグ報告') &&
+          !this.sentAutoBugReportHashes.has(`${cleanId}:${hashMessageText(e.text)}`),
       );
     const userTurnHash = hashMessageText(lastHumanUser?.text ?? '');
     const prevCounter = this.autoBugReportState.get(cleanId);
@@ -1113,12 +1116,15 @@ export class RealtimeHub {
       evalResult.evaluation.reportForOrca &&
       (force || currentRound < MAX_AUTO_BUG_REPORTS_PER_TURN)
     ) {
+      const cleanReport =
+        sanitizePromptForOrca(evalResult.evaluation.reportForOrca) ||
+        evalResult.evaluation.reportForOrca.trim();
       const sendRes = await this.callRunnerRpc<OrcaSendMessageResult>(
         'orca_send_message',
         {
           target: replyTarget,
-          body: evalResult.evaluation.reportForOrca,
-          subject: `todoo 自動テストからのバグ報告 (${projectName})`,
+          body: cleanReport,
+          subject: `テスト結果の不具合報告 (${projectName})`,
           type: 'dispatch',
         },
         30_000,
@@ -1127,6 +1133,11 @@ export class RealtimeHub {
       if (sendRes.ok) {
         reportedToOrca = true;
         nextRound = currentRound + 1;
+        this.sentAutoBugReportHashes.add(`${cleanId}:${hashMessageText(cleanReport)}`);
+        if (this.sentAutoBugReportHashes.size > 300) {
+          const oldest = this.sentAutoBugReportHashes.values().next().value;
+          if (oldest) this.sentAutoBugReportHashes.delete(oldest);
+        }
         this.autoBugReportState.set(cleanId, { lastUserHash: userTurnHash, count: nextRound });
         this.clearDismissedOrcaSession(cleanId);
       }

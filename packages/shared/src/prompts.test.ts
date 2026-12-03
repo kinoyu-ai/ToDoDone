@@ -22,6 +22,7 @@ import {
   normalizeSpecFeedback,
   normalizeTriageDecision,
   renderSpecMarkdown,
+  sanitizePromptForOrca,
   sanitizeSlug,
 } from './prompts.js';
 import { EMPTY_ORCA_OVERVIEW } from './types.js';
@@ -467,4 +468,30 @@ test('completed judgment suppresses human action and auto-option replies (do not
   );
   assert.equal(autoSel.completedNoAction, true);
   assert.equal(autoSel.canAutoSelect, false);
+});
+
+test('sanitizePromptForOrca removes auto-selection and Mem0 meta-noise while keeping clean prompt', () => {
+  const dirtyReply = [
+    '選択肢1：テスト追加なし・修正コードのみでコミットしてください',
+    '',
+    '（todoo が Mem0 の記憶に基づいて選択肢「修正のみでコミット」を自動選択しました: 過去発言に沿うため）',
+  ].join('\n');
+  assert.equal(
+    sanitizePromptForOrca(dirtyReply),
+    '選択肢1：テスト追加なし・修正コードのみでコミットしてください',
+  );
+
+  const dirtyProposalMemo = [
+    '【自動改善案】改善案の効果測定と優先度付け',
+    '選択した方針: 完全自動化を広げる',
+    '',
+    '効果の高い改善案を自動的に優先し、低効果の改善案は自動的に降格する。',
+    '',
+    '選定理由 (Mem0): ユーザーが「完全自動化を広げる」を選択しました。',
+  ].join('\n');
+  const cleanedMemo = sanitizePromptForOrca(dirtyProposalMemo);
+  assert.ok(!/自動改善案/.test(cleanedMemo));
+  assert.ok(!/Mem0/i.test(cleanedMemo));
+  assert.ok(!/選択した方針/.test(cleanedMemo));
+  assert.match(cleanedMemo, /効果の高い改善案を自動的に優先/);
 });

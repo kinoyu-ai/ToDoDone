@@ -49,8 +49,48 @@ export function formatMem0ContextBlock(memories: Mem0MemoryItem[], maxItems = 6)
   return [
     '## 過去の記憶 (Mem0 — ユーザーの好み・前提・過去のやり取り)',
     ...unique,
-    '※ 上記の記憶と矛盾しないよう配慮しつつ、今回の最新メッセージ・依頼内容を最優先してください。',
+    '※ 上記の記憶と矛盾しないよう配慮しつつ、今回の最新メッセージ・依頼内容を最優先してください。出力する仕様・要望・回答本文には「Mem0」「自動選択」などの内部語句や参照元を書かないでください。',
   ].join('\n');
+}
+
+/**
+ * Strip internal orchestration/autonomy meta-noise ("自動選択", "Mem0", "todoo が...",
+ * "選定理由 (Mem0)", "【自動改善案】" etc.) before delivering a prompt or reply to Orca.
+ * Metadata is shown separately on the Orca side (plugin panel / status bar / session UI).
+ */
+export function sanitizePromptForOrca(rawText: string | null | undefined): string {
+  if (!rawText) return '';
+  let text = String(rawText).replace(/\r\n/g, '\n');
+
+  // Remove auto-selection parenthetical footers such as:
+  // （todoo が Mem0 の記憶に基づいて選択肢「...」を自動選択しました: ...）
+  text = text.replace(
+    /\n*[（(]\s*(?:todoo|ToDoDone)\s*が[\s\S]*?自動選択しました[\s\S]*?[）)]\s*/gi,
+    '\n',
+  );
+
+  // Remove standalone Mem0 / auto-proposal metadata lines
+  const filteredLines: string[] = [];
+  for (const rawLine of text.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (
+      /^(?:選定理由|根拠|選択理由)\s*[（(]?\s*Mem0\s*[）)]?\s*[:：]/i.test(trimmed) ||
+      /^Mem0\s*(?:の記憶|参照|根拠)\s*[:：]/i.test(trimmed) ||
+      /^選択した方針\s*[:：]/.test(trimmed) ||
+      /^[（(]\s*(?:自動選択|Mem0)[^）)]*[）)]$/.test(trimmed)
+    ) {
+      continue;
+    }
+    const cleanedLine = rawLine
+      .replace(/^\s*【\s*(?:自動改善案|自動選択|Mem0[^】]*)\s*】\s*/i, '')
+      .replace(/^\s*\[\s*(?:改善案|自動改善案|自動選択|Mem0[^\]]*)\s*\]\s*/i, '');
+    filteredLines.push(cleanedLine);
+  }
+
+  return filteredLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export interface ReviewEvidence {
@@ -274,6 +314,7 @@ export function buildSpecSystemPrompt(): string {
     '- プログラミング言語、フレームワーク、ライブラリ、DB製品、CSS手法、ディレクトリ構成、関数名、API設計などの技術的な指定は**絶対に書かないでください**（技術選定は開発側に全面委任します）。',
     '- ただし、ユーザー自身のメモに明示的に書かれた希望（例：「Chrome拡張にしたい」「CLIで動かしたい」等）だけは、プロダクト形態の要件として自然な日本語で反映して構いません。',
     '- すべて「利用者が何を見て、どんな操作をして、どんな結果や体験を得られるべきか」という**仕様・振る舞い・体験の言葉**だけで記述してください。',
+    '- 出力する仕様書（title / summary / 要件 / 受け入れ条件）には「Mem0」「自動選択」「自動改善案」「todoo」「ToDoDone」などの内部システム名や選定経緯を一切含めないでください。',
     '- 受け入れ条件（acceptanceCriteria）は、完成後に第三者が「できた／できていない」を客観的に判定できる具体的な振る舞いで3〜7個書いてください。',
     '',
     '【出力フォーマット】',
@@ -409,6 +450,7 @@ export function buildSpecReviewSystemPrompt(): string {
     '【最重要ルール：フィードバックは技術指示ではなく仕様・体験の言葉で書く】',
     '- コードの書き方、ライブラリ変更、関数名、ファイル構造、CSS実装などの技術的指示は書かないでください。',
     '- 「利用者が〇〇をしたときに△△になるべきだが、今は□□になっている」「受け入れ条件Xが確認できない」のように、**振る舞い・仕様・ユーザー体験の言葉**でフィードバックを書いてください。',
+    '- feedbackForBuilder には「Mem0」「自動選択」「todoo」「ToDoDone」などの内部システム名や記憶参照の経緯を書かないでください。',
     '- 自動テストが失敗している、エラーが出ている、または受け入れ条件のうち1つでも未達・未確認のものがある場合は、必ず `"passed": false` にしてください。',
     '- テスト結果と実動作エビデンスがすべての受け入れ条件を満たしている場合のみ `"passed": true` にしてください。',
     '',
@@ -523,6 +565,7 @@ export function buildTriageSystemPrompt(): string {
     '- ただし、明らかに別テーマの新しいツール・アプリであれば迷わず "new_project" を選んでください。',
     '- "specInstruction" には技術的な実装方法（言語・フレームワーク・ファイル名・コード変更案等）を**一切書かないでください**。',
     '- すべて「利用者がどう操作し、どんな振る舞い・体験になるべきか」という純粋な仕様・要望・回答の言葉だけで書いてください。',
+    '- "specInstruction" には「Mem0」「自動選択」「todoo」「ToDoDone」などの内部システム名や自動判定の経緯を含めず、ユーザー自身の要望・回答として自然な文だけを書いてください。',
     '- targetRepoId / targetSessionId は、提供された一覧に実際に存在するIDだけを正確に指定してください（該当なしなら null）。',
     '',
     '【出力フォーマット】',
@@ -653,6 +696,7 @@ export function buildMemoUpdateSystemPrompt(): string {
     '【最重要ルール】',
     '- 技術用語・ライブラリ・コード修正方法などの技術指示は書かないでください。',
     '- 「利用者がどう使えるようにしたいか・どんな振る舞いに変えたいか」という純粋な仕様の言葉だけで書いてください。',
+    '- specFeedback には「Mem0」「自動選択」「todoo」「ToDoDone」などの内部システム名や選定経緯を一切含めないでください。',
     '- 必ず {"hasActionableChange": true|false, "summary": "変更点の短い要約", "specFeedback": "Orcaへ渡す仕様ベースの追加・改善要望"} の単一JSONのみで返してください。',
   ].join('\n');
 }
@@ -1496,6 +1540,7 @@ export function buildAutoTestBugReportSystemPrompt(): string {
     '- 実行されたコマンドと画面プローブがすべて正常に通過（`overallPassed=true`）しており、出力に明確なエラー・失敗がない場合は、必ず `"passed": true` にしてください。',
     '- 実機確認・GUIインストーラーの手動実行・目視確認など「人間側で行う手順」が Orca の返答に含まれていても、自動テストコマンド自体が全件 PASS しているなら自動テストのバグにはしないでください（`"passed": true`, `"bugs": []`）。',
     '- バグ報告（`bugs` および `reportForOrca`）は、コードの書き方や技術実装を指示するのではなく、「どの機能・操作・検証で何が失敗し、どう振る舞うべきか」という**症状・仕様・体験ベース**で簡潔に書いてください。',
+    '- `reportForOrca` には「Mem0」「自動選択」「todoo」「ToDoDone」などの内部システム名を含めず、簡潔な不具合内容と修正依頼のみを書いてください。',
     '- 失敗ログから原因となる不具合を1〜4件に整理して `bugs` にまとめてください（合格時は `[]`）。',
     '',
     '【出力フォーマット】',
@@ -1600,16 +1645,16 @@ export function normalizeAutoTestEvaluation(
 
   let reportForOrca = '';
   if (!passed) {
-    const rawReport = typeof raw.reportForOrca === 'string' ? raw.reportForOrca.trim() : '';
+    const rawReport = sanitizePromptForOrca(typeof raw.reportForOrca === 'string' ? raw.reportForOrca : '');
     const bugLines = bugs.map((b, idx) => `${idx + 1}. **${b.title}**: ${b.detail}`).join('\n');
     reportForOrca =
       rawReport ||
       [
-        '自動テストを実行したところ、以下の不具合が見つかりました。',
+        'テストを実行したところ、以下の不具合が見つかりました。',
         '',
         bugLines,
         '',
-        '期待どおりの振る舞いになり、自動テストがすべて通る状態へ修正をお願いします。',
+        '期待どおりの振る舞いになり、テストがすべて通る状態へ修正をお願いします。',
       ].join('\n');
   }
 
@@ -1782,6 +1827,7 @@ export function buildImprovementProposalsSystemPrompt(onlyMajorIssues = true): s
     '',
     '【仕様記述ルール】',
     '- 改善案および各選択肢の `specInstruction` には、コードの書き方・関数名・ライブラリ指定などの技術指示を**書かないでください**。すべて「利用者が何を見てどう操作し、どんな正しい振る舞い・整合性になるべきか」という純粋な**仕様・体験の言葉**で書いてください。',
+    '- 特に `specInstruction`（Orcaへ渡す依頼本文）には「Mem0」「自動選択」「自動改善案」「todoo」「ToDoDone」などの内部システム名や選定理由を**一切含めないでください**（根拠や理由は `memoryBasis` / `issueEvidence` にのみ記載する）。',
     '- 各改善案には、アプローチが異なる **2〜3 個の具体的な選択肢 (`options`)** を必ず含めてください（例: 最小限の修正で確実に直す案 / 原因の整合性まで含めて根本修正する案）。',
     '- すでに存在する改善案タイトルと重複する内容は避けてください。',
     '',
@@ -2027,7 +2073,7 @@ export function normalizeImprovementProposals(
       const pros = String(roObj.pros ?? 'ユーザーの好み・運用方針に合致').trim().slice(0, 140);
       const cons = String(roObj.cons ?? '挙動の確認が必要').trim().slice(0, 140);
       const specInstruction =
-        String(roObj.specInstruction ?? summary).trim().slice(0, 600) || summary;
+        sanitizePromptForOrca(String(roObj.specInstruction ?? summary)).slice(0, 600) || summary;
       const optId =
         typeof roObj.id === 'string' && roObj.id.trim()
           ? roObj.id.trim().slice(0, 24)
