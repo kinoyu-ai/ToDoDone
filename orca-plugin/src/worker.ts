@@ -202,6 +202,14 @@ async function fetchTodooContext(
       throw new Error(`HTTP ${res.status}`)
     }
     const data = (await res.json()) as RawContextResponse
+    const rawMem = data.mem0Health as (Mem0HealthSummary & { totalMemories?: number | null }) | undefined
+    const memoriesList = Array.isArray(data.memories) ? data.memories : []
+    const resolvedMemCount =
+      typeof rawMem?.memoryCount === 'number'
+        ? rawMem.memoryCount
+        : typeof rawMem?.totalMemories === 'number'
+          ? rawMem.totalMemories
+          : memoriesList.length
     const payload: TodooContextPayload = {
       serverUrl,
       connected: true,
@@ -213,8 +221,15 @@ async function fetchTodooContext(
       recentAutoDecisions: Array.isArray(data.recentAutoDecisions) ? data.recentAutoDecisions : [],
       projectProposals: Array.isArray(data.projectProposals) ? data.projectProposals : [],
       recentProposals: Array.isArray(data.recentProposals) ? data.recentProposals : [],
-      memories: Array.isArray(data.memories) ? data.memories : [],
-      mem0Health: data.mem0Health ?? { ok: false, enabled: true, memoryCount: 0, error: null },
+      memories: memoriesList,
+      mem0Health: rawMem
+        ? {
+            ok: Boolean(rawMem.ok),
+            enabled: Boolean(rawMem.enabled),
+            memoryCount: resolvedMemCount,
+            error: rawMem.error ?? null
+          }
+        : { ok: false, enabled: true, memoryCount: 0, error: null },
       settings: data.settings ?? {
         mem0Enabled: true,
         autoSelectOptionsEnabled: true,

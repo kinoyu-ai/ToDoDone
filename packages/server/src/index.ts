@@ -826,9 +826,9 @@ export function createAppServer(options: ServerOptions = {}) {
         const mem0Health = await getMem0Health(settings).catch(() => ({
           ok: false,
           enabled: settings.mem0Enabled,
-          mode: 'local' as const,
+          provider: 'mem0-oss' as const,
           baseUrl: settings.mem0BaseUrl,
-          memoryCount: 0,
+          totalMemories: 0,
           error: 'Mem0 unavailable',
         }));
 
@@ -845,6 +845,11 @@ export function createAppServer(options: ServerOptions = {}) {
           }
         }
 
+        const totalMemCount =
+          typeof mem0Health.totalMemories === 'number'
+            ? mem0Health.totalMemories
+            : memories.length;
+
         sendJson(res, 200, {
           matchedProjectName,
           matchedWorkspaceId,
@@ -855,7 +860,11 @@ export function createAppServer(options: ServerOptions = {}) {
           projectProposals,
           recentProposals: allProposals.slice(0, 15),
           memories,
-          mem0Health,
+          mem0Health: {
+            ...mem0Health,
+            totalMemories: totalMemCount,
+            memoryCount: totalMemCount,
+          },
           distillation: autonomy.distillation,
           settings: {
             mem0Enabled: settings.mem0Enabled,
